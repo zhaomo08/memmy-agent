@@ -88,9 +88,9 @@ type RetrievalTimeFilter = NonNullable<RetrievalQueryExtract["timeFilter"]>;
 
 // Retrieval blocks the agent's turn, so its model calls share one deadline
 // from the start of the search; past it, ranking alone decides.
-const RETRIEVAL_QUERY_EXTRACT_TIMEOUT_MS = 2_000;
+const RETRIEVAL_QUERY_EXTRACT_TIMEOUT_MS = 2_500;
 
-const RETRIEVAL_LLM_DEADLINE_MS = 4_000;
+const RETRIEVAL_LLM_DEADLINE_MS = 5_000;
 const RETRIEVAL_FILTER_MIN_TIMEOUT_MS = 500;
 
 const QUERY_REWRITE_TIMEOUT_MS = 30_000;
