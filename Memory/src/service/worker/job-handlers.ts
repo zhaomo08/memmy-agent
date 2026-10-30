@@ -479,6 +479,11 @@ export function classifyProcessingError(message: string): {
   retryAction: "retry" | "open_settings" | "none";
 } {
   const normalized = message.toLowerCase();
+  // Rate limits and temporary upstream failures can mention API keys without requiring a
+  // configuration change. Read the status from http.ts's "<provider> HTTP <status>:" prefix.
+  if (/^[^:]*\bhttp (?:408|429|5\d\d):/.test(normalized)) {
+    return { code: "transient_provider_error", retryAction: "retry" };
+  }
   if (/api.?key|unauthorized|forbidden|\b401\b|\b403\b|\b404\b|model.+not configured|missing.+model|expected json|html instead of json|configured model endpoint/.test(normalized)) {
     return { code: "model_configuration", retryAction: "open_settings" };
   }

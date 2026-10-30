@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { Repositories } from "../../../src/storage/repositories.js";
+import { classifyProcessingError } from "../../../src/service/worker/job-handlers.js";
 import {
   addAgentSourceImport,
   createCapturingEmbedder,
@@ -404,5 +405,20 @@ describe("MemoryService / worker / runtime", () => {
     expect(ops.map((change) => change.op)).toEqual(["leased", "dead_letter"]);
 
     db.close();
+  });
+});
+
+describe("classifyProcessingError", () => {
+  it.each([408, 429, 500, 503])("treats HTTP %s as transient even when its body mentions an API key", status => {
+    expect(classifyProcessingError(`deepseek HTTP ${status}: Temporary API key service limit; please retry shortly`))
+      .toEqual({ code: "transient_provider_error", retryAction: "retry" });
+  });
+
+  it.each([
+    "deepseek HTTP 401: invalid API key",
+    "deepseek HTTP 404: upstream answered HTTP 503 earlier",
+    "model is not configured: missing API key"
+  ])("keeps %s as a configuration failure", message => {
+    expect(classifyProcessingError(message)).toEqual({ code: "model_configuration", retryAction: "open_settings" });
   });
 });
