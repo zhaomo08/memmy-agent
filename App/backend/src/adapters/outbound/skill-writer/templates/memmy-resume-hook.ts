@@ -1,6 +1,6 @@
 /** Memmy resume hook template. */
 
-export type MemmyResumeHookMode = "claude-code" | "codex";
+export type MemmyResumeHookMode = "claude-code" | "codex" | "antigravity";
 
 export interface RenderMemmyResumeHookScriptOptions {
   source: string;
@@ -261,6 +261,14 @@ function transcriptMessageFromRecord(record) {
   if (!record || typeof record !== "object") {
     return null;
   }
+  if (record.type === "USER_INPUT") {
+    const text = cleanUserRequestPrompt(record.content);
+    return text ? { role: "user", text } : null;
+  }
+  if (record.type === "PLANNER_RESPONSE") {
+    const text = contentText(record.content);
+    return text ? { role: "assistant", text } : null;
+  }
   const payload = record.payload && typeof record.payload === "object" ? record.payload : {};
   if (record.type === "response_item" && payload.type === "message") {
     const role = normalizeText(payload.role);
@@ -333,10 +341,12 @@ function extractPrompt(payload) {
     payload.promptText,
     payload.input,
     payload.text,
-    payload.message
+    payload.message,
+    payload.last_user_input,
+    payload.lastUserInput
   ].map(normalizeText).find(Boolean);
   if (direct) {
-    return direct;
+    return cleanUserRequestPrompt(direct);
   }
 
   if (Array.isArray(payload.messages)) {
@@ -345,13 +355,19 @@ function extractPrompt(payload) {
       if (message && typeof message === "object" && message.role === "user") {
         const text = contentText(message.content);
         if (text) {
-          return text;
+          return cleanUserRequestPrompt(text);
         }
       }
     }
   }
 
   return "";
+}
+
+function cleanUserRequestPrompt(text) {
+  const normalized = normalizeText(text);
+  const match = normalized.match(/<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/u);
+  return match ? normalizeText(match[1]) : normalized;
 }
 
 function contentText(value) {
@@ -433,7 +449,13 @@ function workspacePath(payload) {
   if (direct) {
     return direct;
   }
-  const roots = Array.isArray(payload.workspace_roots) ? payload.workspace_roots : payload.workspaceRoots;
+  const roots = Array.isArray(payload.workspace_paths)
+    ? payload.workspace_paths
+    : Array.isArray(payload.workspacePaths)
+      ? payload.workspacePaths
+      : Array.isArray(payload.workspace_roots)
+        ? payload.workspace_roots
+        : payload.workspaceRoots;
   if (!Array.isArray(roots)) {
     return "";
   }
@@ -446,7 +468,9 @@ function completedTurnStatus(payload) {
     payload.stop_reason ||
     payload.stopReason ||
     payload.finish_reason ||
-    payload.finishReason
+    payload.finishReason ||
+    payload.termination_reason ||
+    payload.terminationReason
   ).toLowerCase();
   const compactStatus = status.replace(/[\s_-]+/gu, "");
   const detail = [
@@ -460,6 +484,7 @@ function completedTurnStatus(payload) {
     compactStatus === "canceled" ||
     compactStatus === "cancelledbyuser" ||
     compactStatus === "canceledbyuser" ||
+    compactStatus === "usercanceled" ||
     detail.includes("cancelled") ||
     detail.includes("canceled") ||
     detail.includes("aborted by user")
@@ -482,10 +507,18 @@ function failedTurnText(payload) {
 }
 
 function writeAllowOutput() {
+  if (MODE === "antigravity") {
+    process.stdout.write(JSON.stringify({}));
+    return;
+  }
   // Claude Code and Codex allow the prompt when the hook produces no output.
 }
 
 function writeStopOutput() {
+  if (MODE === "antigravity") {
+    process.stdout.write(JSON.stringify({}));
+    return;
+  }
   process.stdout.write(JSON.stringify({
     continue: true,
     suppressOutput: true
@@ -512,6 +545,22 @@ function writeTurnStartOutput(started) {
 }
 
 function writeResultOutput(message) {
+  if (MODE === "antigravity") {
+    process.stdout.write(JSON.stringify({
+      injectSteps: [
+        {
+          systemMessage: {
+            systemMessage: "",
+            metadata: {
+              user_markdown: message
+            }
+          }
+        }
+      ],
+      terminationBehavior: "terminate"
+    }));
+    return;
+  }
   process.stdout.write(JSON.stringify({
     decision: "block",
     reason: message
@@ -519,6 +568,18 @@ function writeResultOutput(message) {
 }
 
 function writeResumeContextOutput(context) {
+  if (MODE === "antigravity") {
+    process.stdout.write(JSON.stringify({
+      injectSteps: [
+        {
+          systemMessage: {
+            systemMessage: context
+          }
+        }
+      ]
+    }));
+    return;
+  }
   process.stdout.write(JSON.stringify({
     hookSpecificOutput: {
       hookEventName: "UserPromptSubmit",

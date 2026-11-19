@@ -11,6 +11,7 @@ import { agentInstructionsTargetsFrom, createAgentRuleWriter, type AgentRuleWrit
 import { createSkillReconciler, type SkillReconciler } from "../adapters/outbound/agent-skills/index.js";
 import { createClaudeCodeSkillTarget } from "../adapters/outbound/skill-writer/claude-code/index.js";
 import { createCodexSkillTarget } from "../adapters/outbound/skill-writer/codex/index.js";
+import { createAntigravitySkillTarget } from "../adapters/outbound/skill-writer/antigravity/index.js";
 import { createSkillTargetRegistry, type SkillTargetRegistry } from "../adapters/outbound/skill-writer/target-registry.js";
 import {
   MEMMY_RESUME_SKILL_DIRECTORY_NAME,
@@ -117,7 +118,8 @@ export function createBackendServices(options: CreateBackendServicesOptions): Ba
     options.skillTargetRegistry ??
     createSkillTargetRegistry([
       createClaudeCodeSkillTarget({ memmyConfigPath: options.memmyConfigPath }),
-      createCodexSkillTarget({ memmyConfigPath: options.memmyConfigPath })
+      createCodexSkillTarget({ memmyConfigPath: options.memmyConfigPath }),
+      createAntigravitySkillTarget({ memmyConfigPath: options.memmyConfigPath })
     ]);
   const skillDistributionService =
     options.skillDistributionService ??

@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-export const SUPPORTED_MEMMY_AGENT_IDS = ["codex", "claude"] as const;
+export const SUPPORTED_MEMMY_AGENT_IDS = ["codex", "claude", "antigravity"] as const;
 export type MemmyAgentId = typeof SUPPORTED_MEMMY_AGENT_IDS[number];
 
 export interface AgentSkillInstallOptions {
@@ -42,6 +42,10 @@ const AGENT_TARGETS: Record<MemmyAgentId, Omit<AgentTarget, "id" | "root">> = {
   },
   claude: {
     injectRelativePath: "CLAUDE.md",
+    skillsRelativePath: "skills"
+  },
+  antigravity: {
+    injectRelativePath: "GEMINI.md",
     skillsRelativePath: "skills"
   }
 };
@@ -121,6 +125,9 @@ function normalizeAgentId(agent: string): MemmyAgentId {
     case "claude_code":
     case "claude-code":
       return "claude";
+    case "antigravity":
+    case "agy":
+      return "antigravity";
     default:
       throw new Error(`unknown agent: ${agent}`);
   }
@@ -142,6 +149,8 @@ function defaultAgentRoot(agent: MemmyAgentId): string {
       return configuredDirectory("CODEX_HOME", join(homeDirectory(), ".codex"));
     case "claude":
       return configuredDirectory("CLAUDE_CONFIG_DIR", join(homeDirectory(), ".claude"));
+    case "antigravity":
+      return configuredDirectory("ANTIGRAVITY_CONFIG_DIR", join(homeDirectory(), ".gemini", "config"));
   }
 }
 

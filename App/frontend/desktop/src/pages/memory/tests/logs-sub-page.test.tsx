@@ -120,7 +120,7 @@ describe("LogsSubPage", () => {
     expect(html).toContain("select-control__selection");
     expect(html).toContain("select-control__option-icon");
     expect(html).toContain("memory-source-filter__all-icon");
-    expect(html.match(/memory-source-filter__all-avatar/g)).toHaveLength(3);
+    expect(html.match(/memory-source-filter__all-avatar/g)).toHaveLength(4);
     expect(html).toContain("memmy-rice.png");
     expect(html).not.toContain("lucide-bot");
     expect(html).toContain('role="combobox"');

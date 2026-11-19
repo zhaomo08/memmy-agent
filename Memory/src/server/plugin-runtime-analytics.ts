@@ -38,9 +38,10 @@ export type PluginRuntimeAttribution = {
 const EXTERNAL_AGENT_SOURCE_IDS = new Set([
   "claude_code",
   "codex",
+  "antigravity",
 ]);
 
-const HOOK_AGENT_SOURCE_IDS = new Set(["claude_code", "codex"]);
+const HOOK_AGENT_SOURCE_IDS = new Set(["claude_code", "codex", "antigravity"]);
 
 const PLUGIN_RUNTIME_SOURCE = "memmy-memory";
 

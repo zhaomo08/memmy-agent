@@ -10,7 +10,7 @@ import {
 
 export const OTHER_MEMORY_SOURCE_AGENT = "__other__";
 export const MEMORY_SOURCE_AGENT_EXCLUSIONS = [...MEMORY_AGENT_SOURCE_VALUES];
-const ALL_AGENT_ICON_SOURCES = ["memmy-agent", "codex", "claude_code"] as const;
+const ALL_AGENT_ICON_SOURCES = ["memmy-agent", "codex", "claude_code", "antigravity"] as const;
 
 export interface MemoryAgentFilterProps {
   id: string;

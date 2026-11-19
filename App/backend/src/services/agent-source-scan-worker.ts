@@ -16,6 +16,7 @@ import { createAgentSourceService } from "./agent-source-service.js";
 import { createBuiltinAgentSourceRegistry } from "./builtin-agent-source-registry.js";
 import { createClaudeCodeSkillTarget } from "../adapters/outbound/skill-writer/claude-code/index.js";
 import { createCodexSkillTarget } from "../adapters/outbound/skill-writer/codex/index.js";
+import { createAntigravitySkillTarget } from "../adapters/outbound/skill-writer/antigravity/index.js";
 import { createSkillTargetRegistry } from "../adapters/outbound/skill-writer/target-registry.js";
 import { createIngestionService } from "./ingestion-service.js";
 import { createSkillDistributionService } from "./skill-distribution-service.js";
@@ -101,7 +102,8 @@ function createAgentSources(appStateStore: AppStateStore, memoryClient: MemoryCl
     skillDistributionService: createSkillDistributionService({
       targetRegistry: createSkillTargetRegistry([
         createClaudeCodeSkillTarget(),
-        createCodexSkillTarget()
+        createCodexSkillTarget(),
+        createAntigravitySkillTarget()
       ])
     }),
     agentSourceAnalytics: createAgentSourceLifecycleAnalytics({

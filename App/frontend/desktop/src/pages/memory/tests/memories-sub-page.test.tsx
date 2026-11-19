@@ -55,7 +55,7 @@ describe("MemoriesSubPage", () => {
     expect(html).toContain("memory-source-search-control");
     expect(html).toContain('id="memory-l1-agent-filter"');
     expect(html).toContain("memory-source-filter__all-icon");
-    expect(html.match(/memory-source-filter__all-avatar/g)).toHaveLength(3);
+    expect(html.match(/memory-source-filter__all-avatar/g)).toHaveLength(4);
     expect(html).toContain("memmy-rice.png");
     expect(html).not.toContain("lucide-bot");
     expect(html).toContain("全部 Agent");
@@ -66,7 +66,8 @@ describe("MemoriesSubPage", () => {
     expect(MEMORY_AGENT_SOURCE_VALUES.map(agentSourceDisplayName)).toEqual([
       "Memmy",
       "Claude Code",
-      "Codex"
+      "Codex",
+      "Antigravity"
     ]);
     expect(agentSourceDisplayName("MEMMY_AGENT")).toBe("Memmy");
     expect(agentSourceDisplayName("claude-code")).toBe("Claude Code");

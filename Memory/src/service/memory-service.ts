@@ -2306,6 +2306,8 @@ function normalizeRequestTags(tags: readonly string[] | undefined): string[] {
     "claude",
     "claude-code",
     "claude_code",
+    "antigravity",
+    "agy",
   ]);
   const out: string[] = [];
   const seen = new Set<string>();

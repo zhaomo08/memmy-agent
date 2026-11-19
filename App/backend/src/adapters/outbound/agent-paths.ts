@@ -41,6 +41,28 @@ export function resolveCodexSessionsDirectory(options: ResolveAgentPathOptions =
   return createAgentPathRuntime(options).pathApi.join(resolveCodexHomeDirectory(options), "sessions");
 }
 
+export function resolveAntigravityConfigDirectory(options: ResolveAgentPathOptions = {}): string {
+  const runtime = createAgentPathRuntime(options);
+  return resolveConfiguredDirectory(
+    runtime.environment.ANTIGRAVITY_CONFIG_DIR,
+    runtime.pathApi.join(runtime.homeDirectory, ".gemini", "config"),
+    runtime
+  );
+}
+
+export function resolveAntigravityHomeDirectory(options: ResolveAgentPathOptions = {}): string {
+  const runtime = createAgentPathRuntime(options);
+  return resolveConfiguredDirectory(
+    runtime.environment.ANTIGRAVITY_HOME,
+    runtime.pathApi.join(runtime.homeDirectory, ".gemini", "antigravity-cli"),
+    runtime
+  );
+}
+
+export function resolveAntigravityBrainDirectory(options: ResolveAgentPathOptions = {}): string {
+  return createAgentPathRuntime(options).pathApi.join(resolveAntigravityHomeDirectory(options), "brain");
+}
+
 export function resolveAgentPath(value: string): string {
   return resolveAgentPathWithRuntime(value, {
     environment: process.env,

@@ -28,7 +28,7 @@ export type AgentSourceInstallType =
 
 export type AgentSourceKind = "hook" | "skill" | "managed_skill";
 
-const HOOK_AGENT_SOURCE_IDS = new Set(["claude_code", "codex"]);
+const HOOK_AGENT_SOURCE_IDS = new Set(["claude_code", "codex", "antigravity"]);
 const AGENT_SOURCE_ANALYTICS_SOURCE = "memmy-backend";
 
 export type AgentSourceLifecycleAnalytics = {
