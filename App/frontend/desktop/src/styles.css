@@ -2660,7 +2660,7 @@ code {
 .memory-source-filter {
   min-width: 0;
   width: max-content;
-  max-width: 144px;
+  max-width: 160px;
 }
 
 .memory-source-search-control .memory-source-filter__button {
@@ -2726,13 +2726,13 @@ code {
 .memory-source-filter__all-icon {
   position: relative;
   display: inline-block;
-  width: 32px;
+  width: 40px;
   height: 18px;
 }
 
 .select-control__option-icon:has(.memory-source-filter__all-icon) {
-  width: 32px;
-  flex-basis: 32px;
+  width: 40px;
+  flex-basis: 40px;
 }
 
 .memory-source-filter__all-avatar {
@@ -2763,6 +2763,11 @@ code {
 .memory-source-filter__all-avatar:nth-child(3) {
   left: 16px;
   z-index: 3;
+}
+
+.memory-source-filter__all-avatar:nth-child(4) {
+  left: 24px;
+  z-index: 4;
 }
 
 .memory-source-filter__all-avatar .memory-source-filter__logo {

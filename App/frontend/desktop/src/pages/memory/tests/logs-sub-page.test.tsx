@@ -702,7 +702,7 @@ describe("LogsSubPage", () => {
     expect(inputRule).toContain("border: 0;");
     expect(agentRule).not.toContain("border-left:");
     expect(agentRule).toContain("width: max-content;");
-    expect(agentRule).toContain("max-width: 144px;");
+    expect(agentRule).toContain("max-width: 160px;");
     expect(buttonRule).toContain("border: 0;");
     expect(buttonRule).toContain("padding: 0 32px 0 8px;");
     expect(styles).not.toContain(".memory-log-search-row");
