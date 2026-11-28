@@ -1,64 +1,55 @@
 # Fork 开发与上游同步
 
-本 Fork 采用三层分支策略，避免个人优化阻塞上游同步：
+本 Fork 默认分支为 `develop`，采用以下分工：
 
-- `main`：只镜像 `MemTensor/memmy-agent:main`，不直接提交定制代码。
-- `develop`：集成已经验证的个人优化。
-- `agent/*`、`feature/*`：每项优化使用独立分支，通过 PR 合入 `develop`。
+| 分支 | 用途 |
+|---|---|
+| `develop` | 日常开发与个人定制集成 |
+| `main` | 稳定发布线；验证后合入，从这里打 `v<版本>-fork.<n>` 标签 |
+| `upstream-main` | MemTensor `main` 的只读镜像，不提交个人定制 |
+| `feature/*`、`agent/*` | 独立功能开发 |
+| `sync/*` | 上游行为移植、验证与应用安装 |
 
-Fork 的默认分支设置为 `develop`。这样新功能 PR 默认进入我们的集成分支，同时
-定时同步工作流可以保存在 `develop`，不会向镜像分支 `main` 注入定制提交。
-
-## Remote 配置
+## 远程与只读检查
 
 ```bash
 git remote -v
+git worktree list
+git status --short
+git fetch upstream
+git fetch origin
 ```
 
-预期配置：
+`origin` 是 `zhaomo08/memmy-agent`，`upstream` 是 `MemTensor/memmy-agent`。同步检查使用 `memmy-upstream-monitor` 技能及审查水位；选择性移植时，不用 ahead/behind 数量衡量漏同步程度。
 
-```text
-origin    https://github.com/zhaomo08/memmy-agent.git
-upstream  https://github.com/MemTensor/memmy-agent.git
-```
-
-## 同步上游 main
-
-上游同步由本地脚本手动执行，不再通过 GitHub Actions 定时更新。脚本只允许
-快进更新；如果自己的 `main` 出现个人提交或历史分叉，它会失败并停止，
-不会强制覆盖。
-
-本地可以执行：
+确认需要更新上游镜像后：
 
 ```bash
-./scripts/sync-upstream.sh
+git push origin upstream/main:upstream-main
 ```
 
-## 将上游更新集成到 develop
+不要再使用旧的 `scripts/sync-upstream.sh` 更新稳定 `main`：该脚本仍按早期“main 是上游镜像”的策略工作。
 
-不要直接把上游内容推入 `develop`。先创建独立同步分支：
-
-```bash
-./scripts/sync-upstream.sh --prepare-develop
-```
-
-脚本将：
-
-1. 快进同步 Fork 的 `main`；
-2. 从最新 `develop` 创建 `sync/upstream-<sha>`；
-3. 将 `main` 合并进同步分支；
-4. 保留同步分支供测试和代码检查。
-
-验证通过后再推送同步分支，并创建目标为 `develop` 的 PR。存在冲突时在同步分支
-解决，`main` 和 `develop` 都不会被强制改写。
-
-## 开发新功能
+## 功能与上游移植
 
 ```bash
 git switch develop
-git pull --ff-only origin develop
-git switch -c agent/<feature-name>
+git switch -c feature/<功能名>
 ```
 
-完成代码和测试后推送功能分支，并创建目标为 `develop` 的 Draft PR。确认改动稳定
-后再决定是否向原项目提交独立的上游 PR。
+上游移植使用 `sync/<版本或主题>`。只取 Codex、Claude Code、Antigravity 接入及全局记忆、BYOK、macOS、安全修复，不整体合并上游新增的平台和内置聊天 Agent。AGY 当前采用本地 Hook 架构，未接入上游 AgentSourceCore；文件保护等修复按行为移植。
+
+每次移植在提交说明记录 `Ported from upstream <完整 SHA>`，明确只移植部分行为时的范围。验证共享记忆、文件归属、软链保护、关闭的功能和安装包内容。
+
+## 合并与发布
+
+通过测试、构建和适用的本机应用验收后，按用户指定的目标分支合并。若目标分支是同步分支的祖先，使用快进，避免额外合并提交：
+
+```bash
+git switch main
+git merge --ff-only sync/<版本或主题>
+```
+
+存在分叉时先检查差异，不重置或强推。推送远程、更新 `develop`、发布标签和 GitHub Release 分别按授权执行，不由本地合并自动触发。
+
+macOS 打包、备份和验收命令见根目录 README 及 `memmy-upstream-monitor` 技能。安装包、构建缓存、截图和密钥不提交到 Git。
