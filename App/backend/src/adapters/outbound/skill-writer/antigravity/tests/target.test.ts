@@ -6,7 +6,7 @@
  * @description Antigravity Target Tests
  */
 
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, symlinkSync, lstatSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -124,6 +124,78 @@ describe("antigravity skill target", () => {
     expect(uninstalledConfig.memmy).toBeUndefined();
   });
 
+  it("preserves shared skill symlinks across install, refresh and disconnect", async () => {
+    const { rootDirectory, manifest } = createFixture();
+    const shared = join(rootDirectory, "shared-memory");
+    mkdirSync(shared);
+    writeFileSync(join(shared, "SKILL.md"), "shared skill managed outside Memmy");
+    mkdirSync(join(rootDirectory, "skills"));
+    symlinkSync(shared, join(rootDirectory, "skills", "memmy-memory"));
+    const target = createAntigravitySkillTarget({ rootDirectory });
+    await target.install(manifest);
+    await target.installPlugin?.("antigravity");
+    await target.uninstallPlugin?.("antigravity");
+    await target.uninstall("antigravity");
+    expect(lstatSync(join(rootDirectory, "skills", "memmy-memory")).isSymbolicLink()).toBe(true);
+    expect(readFileSync(join(shared, "SKILL.md"), "utf8")).toBe("shared skill managed outside Memmy");
+  });
+
+  it("preserves edited skills and sibling assets during refresh and removal", async () => {
+    const { rootDirectory, manifest } = createFixture();
+    const target = createAntigravitySkillTarget({ rootDirectory });
+    await target.install(manifest);
+    const path = join(rootDirectory, "skills", "memmy-memory", "SKILL.md");
+    writeFileSync(path, "my edited skill");
+    writeFileSync(join(rootDirectory, "skills", "memmy-memory", "notes.md"), "my notes");
+    await expect(target.install(manifest)).rejects.toThrow("Preserving edited or unmanaged");
+    await target.uninstall("antigravity");
+    expect(readFileSync(path, "utf8")).toBe("my edited skill");
+    expect(readFileSync(join(rootDirectory, "skills", "memmy-memory", "notes.md"), "utf8")).toBe("my notes");
+  });
+
+  it("keeps standalone skills byte for byte on plugin-only rollback", async () => {
+    const { rootDirectory, manifest } = createFixture();
+    const target = createAntigravitySkillTarget({ rootDirectory });
+    await target.install(manifest);
+    const before = readFileSync(join(rootDirectory, "skills", "memmy-memory", "SKILL.md"), "utf8");
+    await target.installPlugin?.("antigravity");
+    await target.uninstallPlugin?.("antigravity");
+    expect(readFileSync(join(rootDirectory, "skills", "memmy-memory", "SKILL.md"), "utf8")).toBe(before);
+    await expect(target.isInstalled("antigravity")).resolves.toBe(true);
+  });
+
+  it("rejects invalid hook config before writing hook files", async () => {
+    const { rootDirectory } = createFixture();
+    writeFileSync(join(rootDirectory, "hooks.json"), "[]");
+    const target = createAntigravitySkillTarget({ rootDirectory });
+    await expect(target.installPlugin?.("antigravity")).rejects.toThrow("must contain an object");
+    expect(existsSync(join(rootDirectory, "hooks"))).toBe(false);
+  });
+
+  it("refuses a symlinked hook directory without partially installing skills", async () => {
+    const { rootDirectory } = createFixture();
+    mkdirSync(join(rootDirectory, "external-hooks"));
+    symlinkSync(join(rootDirectory, "external-hooks"), join(rootDirectory, "hooks"));
+    const target = createAntigravitySkillTarget({ rootDirectory });
+    await expect(target.installPlugin?.("antigravity")).rejects.toThrow("symbolic link");
+    expect(existsSync(join(rootDirectory, "skills"))).toBe(false);
+    expect(existsSync(join(rootDirectory, "hooks.json"))).toBe(false);
+  });
+
+  it("preserves an edited memmy hook entry on refresh and disconnect", async () => {
+    const { rootDirectory } = createFixture();
+    const target = createAntigravitySkillTarget({ rootDirectory });
+    await target.installPlugin?.("antigravity");
+    const path = join(rootDirectory, "hooks.json");
+    const hooks = JSON.parse(readFileSync(path, "utf8"));
+    hooks.memmy.Stop[0].command = "my-custom-hook";
+    writeFileSync(path, JSON.stringify(hooks));
+    await expect(target.installPlugin?.("antigravity")).rejects.toThrow("Preserving edited or unmanaged Antigravity hooks");
+    await target.uninstallPlugin?.("antigravity");
+    expect(JSON.parse(readFileSync(path, "utf8"))).toEqual(hooks);
+    expect(existsSync(join(rootDirectory, "hooks", "memmy-resume-hook.mjs"))).toBe(true);
+  });
+
   it("executes PreInvocation and Stop hooks against Memmy service", async () => {
     const { rootDirectory, memmyConfigPath } = createFixture();
     const requests: Array<{ method: string; path: string; body: unknown }> = [];
@@ -192,6 +264,19 @@ describe("antigravity skill target", () => {
           }
         ]
       });
+
+      const repeated = await runNodeHook(hookScriptPath, JSON.stringify({
+        hookEventName: "PreInvocation", conversationId: "agy-conversation-1",
+        turnId: "turn-agy-1", invocationNum: 1, lastUserInput: "帮我实现一个新功能"
+      }));
+      expect(JSON.parse(repeated.stdout)).toEqual({});
+      const intermediate = await runNodeHook(hookScriptPath, JSON.stringify({
+        hookEventName: "Stop", conversationId: "agy-conversation-1",
+        turnId: "turn-agy-1", fullyIdle: false, terminationReason: "TOOL_CALL",
+        lastAssistantMessage: "working"
+      }));
+      expect(JSON.parse(intermediate.stdout)).toEqual({});
+      expect(requests).toHaveLength(2);
 
       // 2. Test Stop
       const stop = await runNodeHook(

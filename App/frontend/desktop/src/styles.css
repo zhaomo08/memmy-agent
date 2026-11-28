@@ -2628,8 +2628,8 @@ code {
 .memory-source-search-control {
   position: relative;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) max-content;
-  height: 40px;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  min-height: 40px;
   align-items: stretch;
   border: 1px solid transparent;
   border-radius: var(--radius-input);
@@ -2688,6 +2688,35 @@ code {
   left: auto;
   width: 224px;
   max-height: 360px;
+}
+
+.memory-project-filter {
+  max-width: 200px;
+}
+
+.memory-source-search-control .memory-project-filter__menu {
+  width: min(320px, calc(100vw - 48px));
+}
+
+@media (max-width: 640px) {
+  .memory-source-search-control:has(.memory-project-filter) {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+
+  .memory-source-search-control:has(.memory-project-filter) .memory-search {
+    grid-column: 1 / -1;
+  }
+
+  .memory-source-search-control .memory-source-filter {
+    width: 100%;
+    max-width: none;
+  }
+
+  .memory-source-search-control .memory-source-filter:not(.memory-project-filter) .memory-source-filter__menu {
+    left: 0;
+    right: auto;
+    max-width: calc(100vw - 48px);
+  }
 }
 
 .memory-source-filter__icon {

@@ -697,7 +697,7 @@ describe("LogsSubPage", () => {
     const agentRule = cssRule(styles, ".memory-source-filter");
     const buttonRule = cssRule(styles, ".memory-source-search-control .memory-source-filter__button");
 
-    expect(controlRule).toContain("grid-template-columns: minmax(0, 1fr) max-content;");
+    expect(controlRule).toContain("grid-template-columns: minmax(0, 1fr) auto auto;");
     expect(controlRule).toContain("border: 1px solid transparent;");
     expect(inputRule).toContain("border: 0;");
     expect(agentRule).not.toContain("border-left:");

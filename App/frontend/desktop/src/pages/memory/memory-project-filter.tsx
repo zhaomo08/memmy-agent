@@ -40,9 +40,9 @@ export function MemoryProjectFilter(props: MemoryProjectFilterProps) {
       value={props.value}
       onValueChange={props.onValueChange}
       options={options}
-      className="memory-source-filter"
+      className="memory-source-filter memory-project-filter"
       buttonClassName="memory-source-filter__button"
-      menuClassName="memory-source-filter__menu"
+      menuClassName="memory-source-filter__menu memory-project-filter__menu"
     />
   );
 }

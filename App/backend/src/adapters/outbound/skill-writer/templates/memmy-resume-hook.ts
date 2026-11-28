@@ -52,6 +52,16 @@ const HOOK_DELIVERY_MAX_CHARS = envInt("MEMMY_HOOK_DELIVERY_MAX_CHARS", 9500, 10
 async function main() {
   const input = await readStdin();
   const payload = parseJson(input) || {};
+  // AGY invokes hooks inside a tool loop too. Recall only for the first invocation,
+  // and capture only once the host says the turn is fully idle.
+  if (MODE === "antigravity" && (
+    (isStopEvent(payload) && (payload.fullyIdle === false ||
+      !["", "NO_TOOL_CALL", "model_stop"].includes(normalizeText(payload.terminationReason)))) ||
+    (!isStopEvent(payload) && Number(payload.invocationNum) > 0)
+  )) {
+    writeAllowOutput();
+    return;
+  }
   if (isStopEvent(payload)) {
     try {
       await captureCompletedTurn(payload);

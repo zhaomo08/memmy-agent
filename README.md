@@ -1,17 +1,27 @@
-# Memmy：Codex 与 Claude Code 共享记忆
+# Memmy：Codex、Claude Code 与 Antigravity 共享记忆
 
-这是基于 [MemTensor/memmy-agent](https://github.com/MemTensor/memmy-agent) 的本地优先分支，目标是让 **Codex** 与 **Claude Code** 共享一套可审计、可纠正的开发记忆。
+这是基于 [MemTensor/memmy-agent](https://github.com/MemTensor/memmy-agent) 的本地优先分支，目标是让 **Codex**、**Claude Code** 与 **Antigravity（AGY）** 共享一套可审计、可纠正的开发记忆。
 
 ## 当前范围
 
-- 扫描 Codex 与 Claude Code 的本地历史会话并整理为记忆。
-- 为两者安装 `memmy-memory` Skill 与自动采集 Hook。
+- 扫描 Codex 与 Claude Code 的本地历史会话并整理为记忆；AGY 通过 Hook 采集与召回，尚未接入上游的完整历史扫描器。
+- 为三者安装 `memmy-memory` Skill 与自动采集 Hook。
 - 在 macOS 菜单栏应用中启动本地服务、配置模型 API Key、查看和管理记忆。
-- 内置对话 Agent 已关闭（`CHAT_ENABLED` / `CHAT_AGENT_ENABLED`），应用只保留记忆采集、技能沉淀与 Codex/Claude 同步账本；夜间记忆维护由 launchd 任务 `com.memmy.nightly-memory-maintenance` 运行。
+- 内置对话 Agent 已关闭（`CHAT_ENABLED` / `CHAT_AGENT_ENABLED`），应用只保留记忆采集、技能沉淀与 Codex/Claude/AGY 同步账本；夜间记忆维护由 launchd 任务 `com.memmy.nightly-memory-maintenance` 运行。
 - 支持 DeepSeek 等兼容模型作为 BYOK 推理供应商；DeepSeek 不是需要同步历史的 Agent。
 - 不包含 ChatWise、OpenCode、OpenClaw、Hermes、WorkBuddy、Telegram 或其他消息渠道的适配代码。
 
 内部 WebSocket 只用于桌面界面与本地 Agent Runtime 通信，不属于第三方消息渠道。
+
+## AGY 接入
+
+在「跨 Agent 接入」启用 Antigravity，配置根目录为 `~/.gemini/config`（可通过 `ANTIGRAVITY_CONFIG_DIR` 覆盖；`~/.gemini/antigravity-cli` 是会话目录）。使用 `hooks.json` 中独立的 `memmy` 节点处理 `PreInvocation` 与 `Stop`，不引入上游的 AgentSourceCore、项目插件或 L3 协议。
+
+- 每轮只在首次调用时召回，工具循环的中间 Stop 不写入记忆；保留旧版 Hook 事件兼容。
+- `skills/memmy-memory`、`skills/memmy-resume` 若为共享库软链，安装、刷新和卸载均保留软链与目标内容。
+- 生成文件的摘要记在配置根目录 `.memmy-antigravity-files.json`，刷新遇到手工修改会停止，卸载只删除仍匹配的生成文件，不递归删除用户目录。
+- 仅回滚 Hook 时保留独立安装的 Skill；要完整移除，继续执行 Skill 卸载。
+- 更新应用后，在接入页重新安装/刷新 AGY Hook，使已有配置使用新版脚本。
 
 ## 安装
 
@@ -70,7 +80,7 @@ git fetch upstream && git push origin upstream/main:upstream-main
 
 上游仓库保留为 `upstream` remote。同步时只移植以下内容：
 
-- Codex、Claude Code 的兼容性修复和功能改进。
+- Codex、Claude Code、Antigravity 的兼容性修复和功能改进。
 - 记忆正确性、数据库迁移、本地 API、BYOK、macOS 生命周期、安全和性能等全局修复。
 
 上游新增的其他 Agent、消息渠道或社交平台代码不会合入；若某个全局修复夹带这些改动，只抽取核心修复。

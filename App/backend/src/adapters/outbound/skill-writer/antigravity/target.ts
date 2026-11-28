@@ -12,15 +12,10 @@ import { basename, dirname, join } from "node:path";
 import { resolveAntigravityConfigDirectory } from "../../agent-paths.js";
 import { createNodeHookCommand } from "../hook-command.js";
 import { readMemmyMemoryServiceConfig } from "../memmy-runtime-config.js";
-import {
-  removeMemmyResumeSkillDirectory,
-  removeMemmySkillDirectory,
-  replaceMemmyResumeSkillDirectory,
-  replaceMemmySkillDirectory
-} from "../skill-directory.js";
+import { manageAntigravityFiles } from "./managed-files.js";
 import { renderMemmyPluginSkillManifest } from "../templates/memmy-plugin.js";
 import { renderMemmyResumeHookScript } from "../templates/memmy-resume-hook.js";
-import { renderMemmySkillBootstrapManifest } from "../templates/memmy-skill-directory.js";
+import { renderMemmyResumeSkillFile, renderMemmySkillDirectoryFiles, renderMemmySkillBootstrapManifest } from "../templates/memmy-skill-directory.js";
 import type { SkillManifest, SkillTarget } from "../types.js";
 
 const ANTIGRAVITY_TARGET_ID = "antigravity";
@@ -63,9 +58,8 @@ export function createAntigravitySkillTarget(deps: CreateAntigravitySkillTargetD
 
       const filePath = join(root, TARGET_FILE_NAME);
       const existing = await readTextFile(filePath);
+      await manageAntigravityFiles(root, skillFiles(manifest), "install");
       await writeFileAtomically(filePath, upsertMarkerBlock(existing, renderMemmySkillBootstrapManifest(manifest)));
-      await replaceMemmySkillDirectory(root, manifest);
-      await replaceMemmyResumeSkillDirectory(root, ANTIGRAVITY_TARGET_ID);
     },
 
     async uninstall(_targetId) {
@@ -77,8 +71,7 @@ export function createAntigravitySkillTarget(deps: CreateAntigravitySkillTargetD
       const filePath = join(root, TARGET_FILE_NAME);
       const existing = await readTextFile(filePath);
       await writeFileAtomically(filePath, removeMarkerBlock(existing));
-      await removeMemmyResumeSkillDirectory(root);
-      await removeMemmySkillDirectory(root);
+      await manageAntigravityFiles(root, skillFiles(renderMemmyPluginSkillManifest(ANTIGRAVITY_TARGET_ID)), "remove");
     },
 
     async isInstalled(_targetId) {
@@ -96,19 +89,16 @@ export function createAntigravitySkillTarget(deps: CreateAntigravitySkillTargetD
         throw new Error("Antigravity is not installed or its directory is unavailable");
       }
 
-      const hookDirectory = join(root, HOOK_DIRECTORY_NAME);
-      const hookScriptPath = join(hookDirectory, HOOK_SCRIPT_FILE_NAME);
-      await mkdir(hookDirectory, { recursive: true });
-      await writeFileAtomically(
-        join(hookDirectory, HOOK_CONFIG_FILE_NAME),
-        `${JSON.stringify({ memmy_config_path: memmyConfigPath, ...(await readMemmyMemoryServiceConfig(memmyConfigPath)) }, null, 2)}\n`
-      );
-      await writeFileAtomically(
-        hookScriptPath,
-        renderMemmyResumeHookScript({ source: ANTIGRAVITY_TARGET_ID, mode: "antigravity" })
-      );
-      const hooksFilePath = join(root, HOOKS_FILE_NAME);
+      const hookScriptPath = join(root, HOOK_DIRECTORY_NAME, HOOK_SCRIPT_FILE_NAME);
+      // Validate hook configuration before changing any generated files.
       const hookCommand = createNodeHookCommand(hookScriptPath);
+      assertManagedHooks(await readJsonConfig(join(root, HOOKS_FILE_NAME)), hookCommand);
+      await manageAntigravityFiles(root, {
+        ...skillFiles(renderMemmyPluginSkillManifest(_targetId)),
+        [`${HOOK_DIRECTORY_NAME}/${HOOK_CONFIG_FILE_NAME}`]: `${JSON.stringify({ memmy_config_path: memmyConfigPath, ...(await readMemmyMemoryServiceConfig(memmyConfigPath)) }, null, 2)}\n`,
+        [`${HOOK_DIRECTORY_NAME}/${HOOK_SCRIPT_FILE_NAME}`]: renderMemmyResumeHookScript({ source: ANTIGRAVITY_TARGET_ID, mode: "antigravity" })
+      }, "install", LEGACY_HOOK_HASHES, true);
+      const hooksFilePath = join(root, HOOKS_FILE_NAME);
       await upsertAntigravityHookConfig(hooksFilePath, hookCommand);
 
       const manifest = renderMemmyPluginSkillManifest(_targetId);
@@ -117,8 +107,6 @@ export function createAntigravitySkillTarget(deps: CreateAntigravitySkillTargetD
         filePath,
         upsertMarkerBlock(await readTextFile(filePath), renderMemmySkillBootstrapManifest(manifest))
       );
-      await replaceMemmySkillDirectory(root, manifest);
-      await replaceMemmyResumeSkillDirectory(root, ANTIGRAVITY_TARGET_ID);
     },
 
     async uninstallPlugin(_targetId) {
@@ -127,14 +115,24 @@ export function createAntigravitySkillTarget(deps: CreateAntigravitySkillTargetD
         return;
       }
 
-      await removeAntigravityHookConfig(join(root, HOOKS_FILE_NAME));
-      await rm(join(root, HOOK_DIRECTORY_NAME, HOOK_SCRIPT_FILE_NAME), { force: true });
-      await rm(join(root, HOOK_DIRECTORY_NAME, HOOK_CONFIG_FILE_NAME), { force: true });
-      const filePath = join(root, TARGET_FILE_NAME);
-      await writeFileAtomically(filePath, removeMarkerBlock(await readTextFile(filePath)));
-      await removeMemmyResumeSkillDirectory(root);
-      await removeMemmySkillDirectory(root);
+      const removed = await removeAntigravityHookConfig(join(root, HOOKS_FILE_NAME), createNodeHookCommand(join(root, HOOK_DIRECTORY_NAME, HOOK_SCRIPT_FILE_NAME)));
+      if (!removed) return;
+      await manageAntigravityFiles(root, {
+        [`${HOOK_DIRECTORY_NAME}/${HOOK_SCRIPT_FILE_NAME}`]: renderMemmyResumeHookScript({ source: ANTIGRAVITY_TARGET_ID, mode: "antigravity" }),
+        [`${HOOK_DIRECTORY_NAME}/${HOOK_CONFIG_FILE_NAME}`]: `${JSON.stringify({ memmy_config_path: memmyConfigPath, ...(await readMemmyMemoryServiceConfig(memmyConfigPath)) }, null, 2)}\n`
+      }, "remove", LEGACY_HOOK_HASHES);
+      // Standalone skills and their GEMINI.md bootstrap survive plugin-only rollback.
     }
+  };
+}
+
+// Exact hash of the hook shipped by the original AGY integration (de83271f).
+const LEGACY_HOOK_HASHES = { "hooks/memmy-resume-hook.mjs": "da185fab37316cc80349eaec6d000fd9050539cfa38f94c894695ed8a10f4be7" };
+
+function skillFiles(manifest: SkillManifest): Record<string, string> {
+  return {
+    ...Object.fromEntries(renderMemmySkillDirectoryFiles(manifest).map(file => [`skills/memmy-memory/${file.relativePath}`, file.content])),
+    "skills/memmy-resume/SKILL.md": renderMemmyResumeSkillFile(ANTIGRAVITY_TARGET_ID)
   };
 }
 
@@ -157,7 +155,8 @@ async function readJsonConfig(filePath: string): Promise<Record<string, unknown>
   }
 
   const parsed = JSON.parse(content) as unknown;
-  return isRecord(parsed) ? { ...parsed } : {};
+  if (!isRecord(parsed)) throw new Error("Antigravity hooks.json must contain an object");
+  return { ...parsed };
 }
 
 async function resolveExistingDirectory(directory: string): Promise<string | null> {
@@ -188,6 +187,17 @@ function removeMarkerBlock(existing: string): string {
   return existing.replace(createMarkerBlockPattern(START_MARKER), "");
 }
 
+function assertManagedHooks(config: Record<string, unknown>, hookCommand: string): void {
+  if (config.memmy === undefined) return;
+  const hooks = config.memmy;
+  if (!isRecord(hooks) || Object.keys(hooks).some(key => !["PreInvocation", "Stop"].includes(key)) ||
+      !["PreInvocation", "Stop"].every(event => Array.isArray(hooks[event]) && hooks[event].length === 1 &&
+        isRecord(hooks[event][0]) && hooks[event][0].command === hookCommand && hooks[event][0].type === "command" &&
+        hooks[event][0].timeout === HOOK_TIMEOUT_SECONDS)) {
+    throw new Error("Preserving edited or unmanaged Antigravity hooks: memmy");
+  }
+}
+
 async function upsertAntigravityHookConfig(filePath: string, hookCommand: string): Promise<void> {
   const config = await readJsonConfig(filePath);
   config.memmy = {
@@ -209,13 +219,12 @@ async function upsertAntigravityHookConfig(filePath: string, hookCommand: string
   await writeFileAtomically(filePath, `${JSON.stringify(config, null, 2)}\n`);
 }
 
-async function removeAntigravityHookConfig(filePath: string): Promise<void> {
+async function removeAntigravityHookConfig(filePath: string, hookCommand: string): Promise<boolean> {
   const existing = await readTextFile(filePath);
-  if (!existing.trim()) {
-    return;
-  }
+  if (!existing.trim()) return true;
 
   const config = await readJsonConfig(filePath);
+  try { assertManagedHooks(config, hookCommand); } catch { return false; }
   delete config.memmy;
 
   if (Object.keys(config).length > 0) {
@@ -223,6 +232,7 @@ async function removeAntigravityHookConfig(filePath: string): Promise<void> {
   } else {
     await rm(filePath, { force: true });
   }
+  return true;
 }
 
 function renderMarkerBlock(manifest: SkillManifest): string {
@@ -236,7 +246,7 @@ function createMarkerBlockPattern(startMarker: string, endMarker = END_MARKER): 
 async function writeFileAtomically(filePath: string, content: string): Promise<void> {
   await mkdir(dirname(filePath), { recursive: true });
   const tempPath = join(dirname(filePath), `.${basename(filePath)}.${process.pid}.${Date.now()}.tmp`);
-  await writeFile(tempPath, content, "utf8");
+  await writeFile(tempPath, content, { encoding: "utf8", mode: 0o600 });
   await rename(tempPath, filePath);
 }
 
