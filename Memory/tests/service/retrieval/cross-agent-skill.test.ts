@@ -6,31 +6,35 @@ const { cleanup, createTestService } = createMemoryServiceFixture();
 afterEach(cleanup);
 
 describe("cross-Agent read-only Skill retrieval", () => {
-  it("[BC-23] excludes the current Agent source and recalls another Agent source with provenance", async () => {
+  it.each([
+    ["codex", "claude_code"],
+    ["claude_code", "antigravity"],
+    ["antigravity", "codex"]
+  ])("[BC-23] %s recalls %s Skills with provenance and excludes its own source", async (currentAgent, otherAgent) => {
     const { db, service } = createTestService();
     const userId = "cross-agent-skill-user";
     const session = service.openSession({
-      namespace: { source: "agent-a", profileId: "default", userId }
+      namespace: { source: currentAgent, profileId: "default", userId }
     });
     const own = service.addMemory({
-      namespace: { source: "agent-a", profileId: "default", userId },
+      namespace: { source: currentAgent, profileId: "default", userId },
       requestId: "scan-own-skill",
       layer: "Skill",
       title: "sqlite migration checklist",
       content: "Inspect the sqlite schema, apply the migration, then run the focused migration test.",
-      source: "agent-a",
-      sourceAgentId: "agent-a",
+      source: currentAgent,
+      sourceAgentId: currentAgent,
       sourceSkillId: "skill-x",
       sourceSkillVersion: "1"
     });
     const other = service.addMemory({
-      namespace: { source: "agent-a", profileId: "default", userId },
+      namespace: { source: currentAgent, profileId: "default", userId },
       requestId: "scan-other-skill",
       layer: "Skill",
       title: "sqlite migration verification",
       content: "Inspect the sqlite schema, apply the migration, then verify the migration with focused tests.",
-      source: "agent-b",
-      sourceAgentId: "agent-b",
+      source: otherAgent,
+      sourceAgentId: otherAgent,
       sourceSkillId: "skill-y",
       sourceSkillVersion: "7"
     });
@@ -48,13 +52,13 @@ describe("cross-Agent read-only Skill retrieval", () => {
     expect(recall.hits).toEqual(expect.arrayContaining([
       expect.objectContaining({
         id: other.id,
-        sourceAgentId: "agent-b",
+        sourceAgentId: otherAgent,
         sourceSkillId: "skill-y",
         sourceSkillVersion: "7",
         readOnly: true
       })
     ]));
-    expect(recall.injectedContext.markdown).toContain("source agent: agent-b");
+    expect(recall.injectedContext.markdown).toContain(`source agent: ${otherAgent}`);
     expect(recall.injectedContext.markdown).toContain("source skill: skill-y");
     expect(recall.injectedContext.markdown).toContain("source version: 7");
     db.close();
