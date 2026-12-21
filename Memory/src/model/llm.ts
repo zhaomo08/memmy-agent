@@ -310,7 +310,8 @@ class HttpLlmClient implements LlmClient {
       requested: resolveThinkingEnabled(this.config.enableThinking, options.thinkingMode)
     });
     const model = this.config.model ?? "";
-    const omitTemperature = isKimiImmutableTemperatureModel(model) ||
+    const usesCompletionTokenLimit = isOpenAiReasoningModel(modelSlug(model));
+    const omitTemperature = usesCompletionTokenLimit || isKimiImmutableTemperatureModel(model) ||
       (thinking.enabled && shouldOmitOpenAiCompatibleTemperature(this.config.vendor ?? "", base, model));
     const omitJsonMode = thinking.enabled && (
       thinkingUsesEnableThinking(this.config.vendor ?? "", base, model) ||
@@ -338,7 +339,9 @@ class HttpLlmClient implements LlmClient {
           model: this.config.model,
           messages,
           ...(!omitTemperature ? { temperature: options.temperature ?? this.config.temperature } : {}),
-          max_tokens: options.maxTokens ?? this.config.maxTokens,
+          ...(usesCompletionTokenLimit
+            ? { max_completion_tokens: options.maxTokens ?? this.config.maxTokens }
+            : { max_tokens: options.maxTokens ?? this.config.maxTokens }),
           stream: false,
           ...thinking.fields,
           ...(thinkingBudget !== undefined ? { thinking_budget: thinkingBudget } : {}),

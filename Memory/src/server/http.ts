@@ -656,7 +656,7 @@ async function routeRequest(
   }
 
   if (method === "GET" && path === "/api/v1/memory/logs") {
-    requirePanelRead(principal);
+    requireRawLogRead(principal);
     return service.apiLogs({
       tools: parseApiLogTools(url.searchParams.get("tools")),
       sourceAgent: url.searchParams.get("sourceAgent") ?? undefined,
@@ -1143,6 +1143,14 @@ function requireMemoryWrite(principal: AuthPrincipal): void {
 
 function requirePanelRead(principal: AuthPrincipal): void {
   requireAnyScope(principal, ["panel:read", "panel:write", "memory:read", "memory:write", "admin:read", "admin:write"]);
+}
+
+function requireRawLogRead(principal: AuthPrincipal): void {
+  // Raw API logs are device-wide: block cloud/anonymous/non-admin scoped tokens
+  // from reading unpartitioned tool inputs and outputs.
+  if (principal.kind === "local") return;
+  if (principal.kind === "scoped") return requireAnyScope(principal, ["admin:read", "admin:write"]);
+  throw new MemoryServiceError("forbidden", "raw logs require administrator access");
 }
 
 function requireAdminWrite(principal: AuthPrincipal): void {

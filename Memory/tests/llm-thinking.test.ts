@@ -7,6 +7,28 @@ afterEach(() => {
 });
 
 describe("memory LLM thinking configuration", () => {
+  it("uses max_completion_tokens and omits temperature for GPT-6 reasoning models", async () => {
+    const fetchMock = openAiFetch();
+    vi.stubGlobal("fetch", fetchMock);
+    const client = createLlmClient(llmConfig({
+      vendor: "openai_compatible",
+      endpoint: "https://api.openai.com/v1",
+      model: "gpt-6.1-sol"
+    }));
+    await client.completeJson([{ role: "user", content: "Summarize the activity." }], {
+      operation: "test.gpt6-summary",
+      thinkingMode: "disabled",
+      maxTokens: 512
+    });
+    expect(requestBody(fetchMock)).toMatchObject({
+      model: "gpt-6.1-sol",
+      max_completion_tokens: 512,
+      response_format: { type: "json_object" }
+    });
+    expect(requestBody(fetchMock)).not.toHaveProperty("max_tokens");
+    expect(requestBody(fetchMock)).not.toHaveProperty("temperature");
+  });
+
   it("overrides account Qwen per operation and omits incompatible JSON mode while thinking", async () => {
     const fetchMock = openAiFetch();
     vi.stubGlobal("fetch", fetchMock);
