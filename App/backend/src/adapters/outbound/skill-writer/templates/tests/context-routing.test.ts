@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { it, expect } from "vitest";
 import { renderMemmyResumeHookScript } from "../memmy-resume-hook.js";
 
-it.each(["claude-code", "codex", "antigravity"] as const)("%s 按任务召回，保留归档并限制联动输出", async mode => {
+it.each(["claude-code", "codex", "antigravity"] as const)("%s 按任务召回，保留归档并限制联动输出", { timeout: 15000 }, async mode => {
   const dir = mkdtempSync(join(tmpdir(), "memmy-hook-"));
   const calls: Array<Record<string, unknown>> = [];
   const server = createServer(async (req, res) => {
@@ -30,11 +30,11 @@ it.each(["claude-code", "codex", "antigravity"] as const)("%s 按任务召回，
   const metrics = join(dir, "memmy-context-metrics.jsonl");
   writeFileSync(script, renderMemmyResumeHookScript({ mode, source: mode }));
   writeFileSync(config, 'storage:\n  endpoint: "http://127.0.0.1:' + (server.address() as AddressInfo).port + '"\n');
-  writeFileSync(bin, '#!/usr/bin/env node\nconsole.log(JSON.stringify({results:' + JSON.stringify([
+  writeFileSync(bin, "#!/bin/sh\necho '" + JSON.stringify({ results: [
     { path: "/repo/known.ts", verdict: "STRONG" }, { path: "/repo/stale", verdict: "WEAK" },
     { path: "/repo/a.ts", line: 12, verdict: "STRONG", snippet: "RAW_SOURCE" },
     { path: "/repo/a.ts", verdict: "STRONG" }, { path: "/repo/<invalid>", verdict: "STRONG" }
-  ]) + '}))', { mode: 0o755 });
+  ] }) + "'", { mode: 0o755 });
 
   const run = (prompt: string, options: Record<string,string> = {}, cwd = dir) => new Promise<string>((resolve, reject) => {
     const child = execFile(process.execPath, [script], { env: { ...process.env, MEMMY_CONFIG: config,
@@ -48,6 +48,8 @@ it.each(["claude-code", "codex", "antigravity"] as const)("%s 按任务召回，
     expect(calls.at(-1)?.layers).toEqual([]);
     await run("");
     expect(calls.at(-1)).toMatchObject({ query: "继续！", sourceMemoryIds: [] });
+    expect(await run("继续后续计划")).not.toContain("记忆");
+    expect(calls.at(-1)?.layers).toEqual([]);
     expect(await run("请继续完成数据分析报告")).toContain("记忆");
     expect(calls.at(-1)).not.toHaveProperty("layers");
     const output = await run("修复 queryTokens 函数");

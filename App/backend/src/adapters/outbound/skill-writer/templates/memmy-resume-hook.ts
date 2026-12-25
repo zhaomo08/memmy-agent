@@ -264,7 +264,7 @@ async function startCapturedTurn(payload, prompt) {
     return null;
   }
   const startedAt = Date.now();
-  const followup = /^(?:继续(?:吧|执行)?|好的?|可以|是的?|执行吧|ok(?:ay)?|continue|go ahead)[！!。.，,\s]*$/iu.test(query);
+  const followup = /^(?:继续(?:吧|执行|(?:执行)?(?:后续|下一步|之前的|原来的?)计划|下一步|按计划(?:执行)?)?|好的?|可以|是的?|执行吧|ok(?:ay)?|continue|go ahead)[！!。.，,\s]*$/iu.test(query);
   const code = !followup && /代码|函数|修复|重构|接口|源码|编译|调试|单元测试|仓库|实现|开发|\b(?:implement|refactor|fix|debug|bug|hook|api|class|function)\b|\.(?:tsx?|jsx?|mjs|py|rs|go|java)\b/iu.test(query);
   const cwd = workspacePath(payload);
   const terms = code ? codeTerms(query) : "";
