@@ -10,9 +10,11 @@ export interface RenderMemmyResumeHookScriptOptions {
 /** Renders the Node hook script used by prompt-submit hooks. */
 export function renderMemmyResumeHookScript(options: RenderMemmyResumeHookScriptOptions): string {
   return String.raw`#!/usr/bin/env node
-import { readFile, unlink, writeFile } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
+import { appendFile, readFile, unlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, isAbsolute } from "node:path";
 
 const SOURCE = ${JSON.stringify(options.source)};
 const MODE = ${JSON.stringify(options.mode)};
@@ -215,7 +217,45 @@ async function captureCompletedTurn(payload) {
     source: SOURCE,
     sourceMemoryIds: Array.isArray(pending && pending.sourceMemoryIds) ? pending.sourceMemoryIds : undefined
   });
+  if (Array.isArray(pending?.codePaths) && pending.codePaths.length) {
+    await contextMetric({ phase: "complete", injected: pending.codePaths.length,
+      referenced: pending.codePaths.filter(path => answer.includes(path)).length });
+  }
   await clearTurnState(payload);
+}
+
+// 仅转发可检索的短词，避免把整段用户输入、代码块或凭据放入命令行。
+function codeTerms(query) {
+  if (/password|secret|token\s*[:=]|api[_-]?key|bearer\s|密码|密钥|https?:\/\//iu.test(query)) return "";
+  const tokens = query.replace(/(?:~~~|\x60{3})[\s\S]*?(?:~~~|\x60{3}|$)/gu, "").match(/[a-zA-Z_][a-zA-Z_0-9]*|[\p{Script=Han}]+/gu) || [];
+  const words = tokens.map(t => t.replace(/请帮我|帮我|实现|修复|代码|重构|开发|函数|接口/gu, " "))
+    .flatMap(t => t.trim().split(/\s+/u)).filter(t => t.length >= 2 && t.length <= 32 &&
+      !/^(?:please|the|fix|implement|debug|refactor|function|bug|class|这个|一下|当前|项目)$/iu.test(t));
+  return [...new Set(words)].slice(0, 8).join(" ");
+}
+
+function lookupCode(binary, terms, cwd) {
+  const start = Date.now();
+  return new Promise(resolve => {
+    const finish = (status, results = []) => resolve({ status, results, elapsedMs: Date.now() - start });
+    try {
+      execFile(binary, ["context", terms], {
+        cwd, timeout: envInt("MEMMY_HEIMDALL_TIMEOUT_MS", 500, 50, 3000),
+        maxBuffer: 16384, killSignal: "SIGKILL", env: { ...process.env, HEIMDALL_VECTOR: "0" }
+      }, (error, stdout) => {
+        if (error) return finish(error.killed ? "timeout" : "unavailable");
+        const report = parseJson(stdout);
+        if (!Array.isArray(report?.results)) return finish("invalid");
+        finish("ok", report.results);
+      });
+    } catch { finish("unavailable"); }
+  });
+}
+
+async function contextMetric(fields) {
+  if (process.env.MEMMY_CONTEXT_METRICS !== "1") return;
+  await appendFile(new URL("./memmy-context-metrics.jsonl", import.meta.url),
+    JSON.stringify({ source: SOURCE, ...fields }) + "\n", { mode: 0o600 }).catch(() => {});
 }
 
 async function startCapturedTurn(payload, prompt) {
@@ -223,7 +263,20 @@ async function startCapturedTurn(payload, prompt) {
   if (!query) {
     return null;
   }
-  const client = await createMemmyClient();
+  const startedAt = Date.now();
+  const followup = /^(?:继续(?:吧|执行)?|好的?|可以|是的?|执行吧|ok(?:ay)?|continue|go ahead)[！!。.，,\s]*$/iu.test(query);
+  const code = !followup && /代码|函数|修复|重构|接口|源码|编译|调试|单元测试|仓库|实现|开发|\b(?:implement|refactor|fix|debug|bug|hook|api|class|function)\b|\.(?:tsx?|jsx?|mjs|py|rs|go|java)\b/iu.test(query);
+  const cwd = workspacePath(payload);
+  const terms = code ? codeTerms(query) : "";
+  const binary = process.env.MEMMY_HEIMDALL_BIN || join(homedir(), ".local", "bin", "heimdall");
+  const enabled = terms && isAbsolute(cwd || "") && process.env.MEMMY_HEIMDALL !== "0" &&
+    CONTEXT_BUDGET >= 500 && isAbsolute(binary) && existsSync(binary);
+  const reserve = enabled ? Math.min(240, Math.floor(CONTEXT_BUDGET / 3)) : 0;
+  const lookup = enabled ? lookupCode(binary, terms, cwd) : { results: [], status: "skipped" };
+  // 前置请求超时也要给 Stop 留下本轮输入，避免沿用上一轮状态。
+  await writeTurnState(payload, { createdAt: new Date().toISOString(), query, turnId: platformTurnId(payload),
+    sourceMemoryIds: [], codePaths: [] });
+  const client = await createMemmyClient(AbortSignal.timeout(envInt("MEMMY_START_TIMEOUT_MS", 3500, 100, 45000)));
   const externalSessionId = memoryExternalSessionId(payload);
   const opened = await client.post("/api/v1/sessions/open", {
     sessionId: externalSessionId,
@@ -239,19 +292,40 @@ async function startCapturedTurn(payload, prompt) {
     sessionId,
     turnId: requestedTurnId,
     query,
-    contextBudget: CONTEXT_BUDGET
+    layers: followup ? [] : undefined,
+    contextHints: code ? { taskKind: "code" } : undefined,
+    contextBudget: CONTEXT_BUDGET - reserve
   });
+  const found = await lookup;
+  const memory = followup ? "" : normalizeText(turn.injectedContext?.markdown ?? turn.injectedContext);
+  const paths = [];
+  let locations = "";
+  for (const hit of found.results) {
+    const path = hit?.path;
+    if (hit?.verdict !== "STRONG" || typeof path !== "string" || !isAbsolute(path) ||
+        !/^[/\p{L}\p{N}_.@+ -]+$/u.test(path) || paths.includes(path) || memory.includes(path)) continue;
+    const line = Number.isSafeInteger(hit.line) && hit.line > 0 ? ":" + hit.line : "";
+    const next = (locations || "Heimdall 已核实代码位置") + "\n- " + path + line;
+    if (next.length > reserve || next.length + memory.length + 256 > HOOK_DELIVERY_MAX_CHARS) continue;
+    locations = next;
+    paths.push(path);
+    if (paths.length === 2) break;
+  }
   const state = {
     createdAt: new Date().toISOString(),
     sessionId,
     turnId: normalizeText(turn && turn.turnId) || requestedTurnId,
     episodeId: normalizeText(turn && turn.episodeId) || undefined,
     query,
-    sourceMemoryIds: Array.isArray(turn && turn.sourceMemoryIds) ? turn.sourceMemoryIds : undefined,
+    codePaths: paths,
+    sourceMemoryIds: followup ? [] : Array.isArray(turn && turn.sourceMemoryIds) ? turn.sourceMemoryIds : undefined,
     answer: ""
   };
   await writeTurnState(payload, state);
-  return turn;
+  await contextMetric({ phase: "start", route: followup ? "followup" : code ? "code" : "memory",
+    elapsedMs: Date.now() - startedAt, lookup: found.status, lookupMs: found.elapsedMs,
+    candidates: found.results.length, injected: paths.length });
+  return { injectedContext: [memory, locations].filter(Boolean).join("\n\n") };
 }
 
 async function readTranscriptMessages(filePath) {
@@ -598,7 +672,7 @@ function writeResumeContextOutput(context) {
   }));
 }
 
-async function createMemmyClient() {
+async function createMemmyClient(startSignal) {
   const localConfig = await readLocalConfig();
   const memmyConfigPath = normalizeText(process.env.MEMMY_CONFIG) ||
     normalizeText(localConfig.memmy_config_path) ||
@@ -626,6 +700,11 @@ async function createMemmyClient() {
       const headers = { "content-type": "application/json" };
       if (token) {
         headers.authorization = "Bearer " + token;
+      }
+      if (startSignal) {
+        return parseResponse(await fetch(new URL(path, baseUrl), {
+          method: "POST", headers, body: JSON.stringify(body), signal: startSignal
+        }));
       }
       const response = await fetchWithTimeout(new URL(path, baseUrl), {
         method: "POST",
@@ -788,7 +867,7 @@ async function readTurnState(payload) {
 }
 
 async function writeTurnState(payload, state) {
-  await writeFile(turnStateUrl(payload), JSON.stringify(state, null, 2) + "\n", "utf8");
+  await writeFile(turnStateUrl(payload), JSON.stringify(state, null, 2) + "\n", { mode: 0o600 });
 }
 
 async function clearTurnState(payload) {

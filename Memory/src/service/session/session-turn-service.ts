@@ -931,7 +931,7 @@ export class SessionTurnService {
       request.query,
       endTopicDecision
     );
-    const contextHints = turnStartContextHints(request);
+    const contextHints = turnStartContextHints(request, session.workspacePath);
     const intentLayers = this.deps.memoryLayersForIntent(intentDecision.kind);
     const requestedLayers = request.layers === undefined
       ? intentLayers

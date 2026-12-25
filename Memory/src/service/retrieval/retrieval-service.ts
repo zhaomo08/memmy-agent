@@ -569,6 +569,25 @@ interface InjectedRenderOptions {
   domain?: "" | "research";
 }
 
+// 自动注入只留与代码问题有具体词汇交集的候选，手动检索仍可查看全部结果。
+function codeContextMatches(query: string, hit: RecallHit): boolean {
+  const text = [hit.title, hit.snippet, hit.sourceSkillId, ...hit.tags].join(" ").toLowerCase();
+  const words = query.toLowerCase().match(/[a-z_][a-z_0-9]{1,}|[\p{Script=Han}]{2,}/gu) ?? [];
+  const pairs = new Set<string>();
+  for (const word of words) {
+    if (/^[a-z_]/u.test(word)) {
+      if (!/^(?:the|this|with|please|fix|implement|debug|refactor|function|bug|class|code|for|and)$/u.test(word)
+        && text.includes(word)) return true;
+      continue;
+    }
+    for (let i = 1; i < word.length; i++) {
+      const pair = word.slice(i - 1, i + 1);
+      if (!/^(?:请帮|帮我|一下|修复|代码|这个|实现|开发|函数|接口|当前|项目|问题|重构)$/u.test(pair)) pairs.add(pair);
+    }
+  }
+  return pairs.size > 0 && [...pairs].filter(pair => text.includes(pair)).length >= Math.min(2, pairs.size);
+}
+
 export function buildInjectedContext(
   hits: RecallHit[],
   budget: number,
@@ -600,7 +619,14 @@ export function buildInjectedContext(
     domain: tuning?.domain
   };
   const memoryById = new Map(contextMemories.map((memory) => [memory.id, memory]));
+  const code = retrievalMode === "turn_start" && contextHints?.taskKind === "code";
+  const seen = new Set<string>();
   const rendered = hits.flatMap((hit) => {
+    if (code) {
+      const key = hit.sourceSkillId || hit.snippet.trim() || hit.id;
+      if (seen.has(key) || !codeContextMatches(query ?? "", hit)) return [];
+      seen.add(key);
+    }
     const section = renderInjectedSection(hit, memoryById.get(hit.id), options);
     return section ? [section] : [];
   });
@@ -622,11 +648,11 @@ export function buildInjectedContext(
     tokenEstimate?: number;
   }> = [];
   // Sections arrive ranked, so spending the budget in order keeps the best ones.
-  // The first section is always kept: an empty packet is worse than an oversized one.
+  // 代码任务保留定位预算，因此首条记忆也需要满足预算。
   let used = 0;
   for (const rendered of memories) {
     const estimate = rendered.section.tokenEstimate ?? 0;
-    if (sections.length > 0 && used + estimate > budget) {
+    if ((code || sections.length > 0) && used + estimate > budget) {
       droppedDueToBudget.push({
         id: rendered.section.memoryIds[0] ?? "",
         kind: rendered.section.kind,
@@ -652,7 +678,7 @@ export function buildInjectedContext(
   const fits = (section?: InjectedContext["sections"][number]): boolean => {
     if (!section) return false;
     const estimate = section.tokenEstimate ?? 0;
-    if (sections.length > 0 && used + estimate > budget) return false;
+    if ((code || sections.length > 0) && used + estimate > budget) return false;
     sections.push(section);
     sourceMemoryIds.push(...section.memoryIds);
     used += estimate;

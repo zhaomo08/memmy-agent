@@ -13,6 +13,24 @@
 
 内部 WebSocket 只用于桌面界面与本地 Agent Runtime 通信，不属于第三方消息渠道。
 
+## 开发任务的前置召回
+
+Codex、Claude Code 与 AGY 由同一份 [Hook 模板](App/backend/src/adapters/outbound/skill-writer/templates/memmy-resume-hook.ts) 生成。安装新版应用后，从「跨 Agent 接入」刷新各客户端原有 Hook 即可。无需新增 Hook 或 MCP。
+
+- 单独说“继续”“好的”时，仍开启本轮并在 Stop 时归档，给检索服务传空层。带新内容的请求走正常检索。
+- 编程请求使用仓库名称辅助召回。主仓库与 Git worktree 共享仓库标识，各自保留独立工作区与会话。过滤失效的本机只读技能，在自动注入时去除重复、低相关和超预算的代码任务记忆。
+- 若已安装支持 `heimdall context` 的本地 CLI，Hook 会并行查询，最多补两个经核实的代码位置。向量默认关闭，检索失败或超时仍可使用 Memmy。定位信息计入同一轮预算，默认预留最多 240 个字符。Stop 只记录本轮输入、输出和 Memmy 来源，不把代码位置当作记忆 ID。
+
+| 环境变量 | 默认行为 |
+|---|---|
+| `MEMMY_HEIMDALL` | 设为 `0` 关闭代码联动 |
+| `MEMMY_HEIMDALL_BIN` | `~/.local/bin/heimdall`，覆盖时提供可信的绝对路径 |
+| `MEMMY_HEIMDALL_TIMEOUT_MS` | 500 毫秒 |
+| `MEMMY_START_TIMEOUT_MS` | 开启会话与启动本轮合计 3500 毫秒，超时放行，保留 Stop 归档所需的输入 |
+| `MEMMY_CONTEXT_METRICS` | 设为 `1` 在 Hook 目录写入 `memmy-context-metrics.jsonl`，记录类型、耗时和数量，默认关闭 |
+
+统计中的 `referenced` 表示回答包含注入路径的完整字符串，不能据此认定助手实际打开或使用了该文件。统计文件不含对话、源码、路径或会话 ID。
+
 ## AGY 接入
 
 在「跨 Agent 接入」启用 Antigravity，配置根目录为 `~/.gemini/config`（可通过 `ANTIGRAVITY_CONFIG_DIR` 覆盖；`~/.gemini/antigravity-cli` 是会话目录）。使用 `hooks.json` 中独立的 `memmy` 节点处理 `PreInvocation` 与 `Stop`，不引入上游的 AgentSourceCore、项目插件或 L3 协议。

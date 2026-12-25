@@ -1,3 +1,4 @@
+import { repositoryHints } from "../../utils/workspace.js";
 import type { MemoryAddRequest, RepairSuggestionRequest, ToolCallPayload, TurnCompleteRequest, TurnStartRequest } from "../../types.js";
 import type { RawTurnRecord } from "../../storage/repositories.js";
 import { buildPluginRetrievalQuery, isStandaloneMathFinalAnswerTask, STANDALONE_MATH_FINAL_ANSWER_TASK_KIND } from "../../algorithm/plugin-algorithms.js";
@@ -7,7 +8,12 @@ import { isMemmyRecallToolName, memmyRecallToolPlaceholder, sanitizeMemmyProtoco
 export interface NormalizedCompleteTurnArtifact { kind: string; uri?: string; payload: Record<string, unknown>; }
 
 export function buildSearchQuery(request: TurnStartRequest, domain?: string): string { return buildPluginRetrievalQuery({ reason: "turn_start", userText: request.query, contextHints: request.contextHints, domain }).text; }
-export function turnStartContextHints(request: TurnStartRequest): Record<string, unknown> { const hints = { ...(isRecord(request.contextHints) ? request.contextHints : {}) }; if (!hints.taskKind && isStandaloneMathFinalAnswerTask(request.query)) hints.taskKind = STANDALONE_MATH_FINAL_ANSWER_TASK_KIND; return hints; }
+export function turnStartContextHints(request: TurnStartRequest, path?: string): Record<string, unknown> {
+  const hints = { ...(isRecord(request.contextHints) ? request.contextHints : {}) };
+  if (hints.taskKind === "code") Object.assign(hints, repositoryHints(path ?? request.namespace?.workspacePath));
+  if (!hints.taskKind && isStandaloneMathFinalAnswerTask(request.query)) hints.taskKind = STANDALONE_MATH_FINAL_ANSWER_TASK_KIND;
+  return hints;
+}
 export function normalizeRetrievalExtractKeywords(value: unknown): string[] { if (!Array.isArray(value)) return []; const out: string[] = []; const seen = new Set<string>(); for (const item of value) { const keyword = String(item ?? "").trim(); const normalized = keyword.toLowerCase(); if (!keyword || seen.has(normalized)) continue; seen.add(normalized); out.push(keyword); if (out.length >= 5) break; } return out; }
 export function buildRepairSuggestionQuery(request: RepairSuggestionRequest): string { const error = errorMessageFromUnknown(request.error); const pluginQuery = request.toolName ? buildPluginRetrievalQuery({ reason: "decision_repair", failingTool: request.toolName, failureCount: 1, lastErrorCode: error }).text : ""; return [pluginQuery, request.issue, error, request.context].filter(Boolean).join("\n"); }
 export function sanitizeTurnStartRequest<T extends TurnStartRequest & Record<string, unknown>>(request: T): T { return { ...request, query: sanitizeMemmyProtocolText(String(request.query ?? "")) }; }

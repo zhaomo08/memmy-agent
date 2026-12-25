@@ -112,3 +112,11 @@ function labelFor(root: string): string {
   const parentRepo = parentRepoFor(root);
   return parentRepo ? `${basename(parentRepo)}/${own}` : own;
 }
+
+/** 只用于检索提示。已有的工作区、项目和会话主键保持不变。 */
+export function repositoryHints(path?: string): Record<string, string> {
+  const root = resolveWorkspaceIdentity(path).workspacePath;
+  if (!root || !existsSync(resolve(root, ".git"))) return {};
+  const primary = parentRepoFor(root) ?? root;
+  return { repositoryId: workspaceIdFromPath(primary), repository: basename(primary) };
+}

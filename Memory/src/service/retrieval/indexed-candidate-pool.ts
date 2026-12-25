@@ -1,3 +1,6 @@
+import { statSync } from "node:fs";
+import { homedir } from "node:os";
+import { join, resolve, sep } from "node:path";
 import type {
   CompiledRetrievalQuery,
   SeededChannelScores
@@ -14,6 +17,19 @@ import type {
   MemoryLayer,
   MemoryRow
 } from "../../types.js";
+
+/** 只过滤已确认卸载的本机技能，保留远端来源和暂时不可读的文件。 */
+export function missingLocalSkill(path: unknown, home = homedir()): boolean {
+  if (typeof path !== "string" || !path.endsWith("/SKILL.md")) return false;
+  const local = resolve(path.startsWith("~/") ? join(home, path.slice(2)) : path);
+  if (![".agents", ".codex", ".claude", ".gemini/config"]
+    .some(dir => local.startsWith(join(home, dir, "skills") + sep))) return false;
+  try {
+    return !statSync(local).isFile();
+  } catch (error) {
+    return ["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "");
+  }
+}
 
 export function dedupeStrings(values: readonly string[]): string[] {
   const out: string[] = [];
@@ -151,7 +167,7 @@ export class IndexedCandidatePool {
     const sourceAgentId = typeof internal.source_agent_id === "string"
       ? internal.source_agent_id.trim()
       : "";
-    if (!sourceAgentId) return false;
+    if (!sourceAgentId || missingLocalSkill(internal.source_skill_path)) return false;
     return !currentAgentId || normalizeAgentId(sourceAgentId) !== normalizeAgentId(currentAgentId);
   }
 
