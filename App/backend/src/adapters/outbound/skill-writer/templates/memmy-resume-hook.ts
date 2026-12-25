@@ -276,26 +276,35 @@ async function startCapturedTurn(payload, prompt) {
   // 前置请求超时也要给 Stop 留下本轮输入，避免沿用上一轮状态。
   await writeTurnState(payload, { createdAt: new Date().toISOString(), query, turnId: platformTurnId(payload),
     sourceMemoryIds: [], codePaths: [] });
-  const client = await createMemmyClient(AbortSignal.timeout(envInt("MEMMY_START_TIMEOUT_MS", 3500, 100, 45000)));
   const externalSessionId = memoryExternalSessionId(payload);
-  const opened = await client.post("/api/v1/sessions/open", {
-    sessionId: externalSessionId,
-    source: SOURCE,
-    workspacePath: workspacePath(payload) || undefined
-  });
-  const sessionId = normalizeText(opened.sessionId) || externalSessionId;
-  const requestedTurnId = platformTurnId(payload) ||
-    SOURCE + "-turn-" + hashText([sessionId, query, String(Date.now())].join("\\u0000"));
-  const turn = await client.post("/api/v1/turns/start", {
-    adapterId: "memmy-" + SOURCE + "-hook",
-    requestId: SOURCE + "-start:" + requestedTurnId,
-    sessionId,
-    turnId: requestedTurnId,
-    query,
-    layers: followup ? [] : undefined,
-    contextHints: code ? { taskKind: "code" } : undefined,
-    contextBudget: CONTEXT_BUDGET - reserve
-  });
+  let sessionId = externalSessionId;
+  let requestedTurnId = platformTurnId(payload);
+  let turn = {};
+  let memoryStatus = "ok";
+  try {
+    const client = await createMemmyClient(AbortSignal.timeout(envInt("MEMMY_START_TIMEOUT_MS", code || followup ? 3500 : 6500, 100, 45000)));
+    const opened = await client.post("/api/v1/sessions/open", {
+      sessionId: externalSessionId,
+      source: SOURCE,
+      workspacePath: workspacePath(payload) || undefined
+    });
+    sessionId = normalizeText(opened.sessionId) || externalSessionId;
+    requestedTurnId = platformTurnId(payload) ||
+      SOURCE + "-turn-" + hashText([sessionId, query, String(Date.now())].join("\\u0000"));
+    turn = await client.post("/api/v1/turns/start", {
+      adapterId: "memmy-" + SOURCE + "-hook",
+      requestId: SOURCE + "-start:" + requestedTurnId,
+      sessionId,
+      turnId: requestedTurnId,
+      query,
+      layers: followup ? [] : undefined,
+      contextHints: code ? { taskKind: "code" } : followup ? { taskKind: "followup" } : undefined,
+      contextBudget: CONTEXT_BUDGET - reserve
+    });
+  } catch (error) {
+    // 记忆服务超时或离线时，保留并行的代码定位结果和 Stop 所需的输入。
+    memoryStatus = error?.name === "TimeoutError" || error?.name === "AbortError" ? "timeout" : "unavailable";
+  }
   const found = await lookup;
   const memory = followup ? "" : normalizeText(turn.injectedContext?.markdown ?? turn.injectedContext);
   const paths = [];
@@ -318,12 +327,12 @@ async function startCapturedTurn(payload, prompt) {
     episodeId: normalizeText(turn && turn.episodeId) || undefined,
     query,
     codePaths: paths,
-    sourceMemoryIds: followup ? [] : Array.isArray(turn && turn.sourceMemoryIds) ? turn.sourceMemoryIds : undefined,
+    sourceMemoryIds: followup || memoryStatus !== "ok" ? [] : Array.isArray(turn && turn.sourceMemoryIds) ? turn.sourceMemoryIds : undefined,
     answer: ""
   };
   await writeTurnState(payload, state);
   await contextMetric({ phase: "start", route: followup ? "followup" : code ? "code" : "memory",
-    elapsedMs: Date.now() - startedAt, lookup: found.status, lookupMs: found.elapsedMs,
+    elapsedMs: Date.now() - startedAt, memoryStatus, lookup: found.status, lookupMs: found.elapsedMs,
     candidates: found.results.length, injected: paths.length });
   return { injectedContext: [memory, locations].filter(Boolean).join("\n\n") };
 }

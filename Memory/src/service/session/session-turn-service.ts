@@ -926,12 +926,11 @@ export class SessionTurnService {
     const intentDecision = classifyIntent(request.query);
     const endTopicDecision = explicitEndTopicDecision(request.query);
     const latestEpisode = this.deps.repos.runtime.latestEpisodeForSession(session.id);
-    const routeProposalPromise = this.proposeEpisodeRouteWithLlm(
-      latestEpisode,
-      request.query,
-      endTopicDecision
-    );
     const contextHints = turnStartContextHints(request, session.workspacePath);
+    const localRoute = contextHints.taskKind === "code" || contextHints.taskKind === "followup";
+    const routeProposalPromise = localRoute
+      ? this.proposeEpisodeRoute(session, request.query, endTopicDecision)
+      : this.proposeEpisodeRouteWithLlm(latestEpisode, request.query, endTopicDecision);
     const intentLayers = this.deps.memoryLayersForIntent(intentDecision.kind);
     const requestedLayers = request.layers === undefined
       ? intentLayers

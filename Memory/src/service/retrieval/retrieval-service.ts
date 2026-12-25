@@ -1818,6 +1818,8 @@ export class RetrievalService {
       : undefined;
     const tuning = this.retrievalTuningConfig();
     const allowedLayers = retrievalLayersForProfile(retrievalLayersForMode(retrievalMode), tuning);
+    // 前置代码请求复用索引、向量与本地相关性判断，避免串行等待抽词、改写和复筛。
+    const codeTurn = retrievalMode === "turn_start" && request.contextHints?.taskKind === "code";
     const requestedSemanticLayers = request.layers === undefined
       ? allowedLayers
       : request.layers.filter((layer) => allowedLayers.includes(layer));
@@ -1847,7 +1849,7 @@ export class RetrievalService {
           tags: request.tags
         }) + userMemoryCount;
     const retrievalQuery = focusResearchRetrievalQuery(request.query, tuning.domain).text;
-    const queryExtract = candidateCount > 0 && !onboardingFirstReportHit
+    const queryExtract = !codeTurn && candidateCount > 0 && !onboardingFirstReportHit
       ? await this.extractRetrievalQuery(retrievalQuery)
       : null;
     const queryVectorText = queryExtract?.queryVecText?.trim() || retrievalQuery;
@@ -1879,6 +1881,7 @@ export class RetrievalService {
           tags: request.tags,
           limit: parallelLaneLimit,
           mode: retrievalMode,
+          codeTurn,
           excludeTraceRawTurnIds: recentRawTurnIds,
           targetSkillId: request.targetSkillId,
           currentAgentId: context.namespace.source
@@ -1918,6 +1921,8 @@ export class RetrievalService {
       ? { hits: retrieval.hits, status: ["first_report_handoff:latest_only"] }
       : timeFilter
       ? { hits: retrieval.hits, status: ["time_filter:l1"] }
+      : codeTurn
+      ? { hits: merged.hits, status: ["code:local_filter"] }
       : await this.filterRecallHits(queryVectorText, merged.hits, startedAt + RETRIEVAL_LLM_DEADLINE_MS);
     const hits = onboardingFirstReportHit || timeFilter
       ? filteredHits.hits
@@ -2168,6 +2173,7 @@ export class RetrievalService {
   }
 
   private async retrieveSearchMemories(input: {
+    codeTurn?: boolean;
     userId: string;
     query: string;
     queryVectorText: string;
@@ -2230,7 +2236,7 @@ export class RetrievalService {
       };
     };
 
-    if (!this.deps.queryRewriteEnabled()) {
+    if (input.codeTurn || !this.deps.queryRewriteEnabled()) {
       return runQuery(input.query, input.queryVectorText, input.queryExtract);
     }
 

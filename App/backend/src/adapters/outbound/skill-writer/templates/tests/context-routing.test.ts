@@ -14,7 +14,7 @@ it.each(["claude-code", "codex", "antigravity"] as const)("%s 按任务召回，
     let data = "";
     for await (const chunk of req) data += chunk;
     calls.push(JSON.parse(data));
-    if (calls.at(-1)?.query === "记忆服务慢请求" && req.url?.endsWith("/start")) {
+    if (String(calls.at(-1)?.query).endsWith("记忆服务慢请求") && req.url?.endsWith("/start")) {
       res.writeHead(200, { "Content-Type": "application/json" });
       res.flushHeaders();
       return;
@@ -62,6 +62,11 @@ it.each(["claude-code", "codex", "antigravity"] as const)("%s 按任务召回，
     await run("");
     expect(calls.at(-1)).toMatchObject({ sourceMemoryIds: ["m"] });
     expect(await run("修复 queryTokens 函数", { MEMMY_HEIMDALL: "0" })).not.toContain("Heimdall");
+    const fallback = await run("修复 queryTokens 记忆服务慢请求", { MEMMY_START_TIMEOUT_MS: "150" });
+    expect(fallback).toContain("a.ts:12");
+    expect(fallback).not.toContain("记忆 /repo");
+    await run("");
+    expect(calls.at(-1)).toMatchObject({ query: "修复 queryTokens 记忆服务慢请求", sourceMemoryIds: [] });
     writeFileSync(bin, "#!/usr/bin/env node\nsetTimeout(()=>{},5000)");
     expect(await run("修复 queryTokens 函数", { MEMMY_HEIMDALL_TIMEOUT_MS: "70" })).toContain("记忆");
     expect(await run("记忆服务慢请求", { MEMMY_START_TIMEOUT_MS: "150" })).not.toContain("记忆");

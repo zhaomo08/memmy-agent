@@ -20,6 +20,20 @@ const {
 afterEach(cleanup);
 
 describe("MemoryService / session / turn capture", () => {
+  it("代码自动召回走本地筛选，手动检索不受影响", async () => {
+    const { db, service } = createTestService();
+    const { sessionId } = service.openSession({
+      namespace: { source: "codex", profileId: "test", userId: "code-recall-user" }
+    });
+    const query = "修复 queryTokens 函数";
+    const contextHints = { taskKind: "code" };
+    const started = await service.startTurn({ sessionId, query, contextHints });
+    expect(started.status).toContain("code:local_filter");
+    const manual = await service.search({ sessionId, query, contextHints });
+    expect(manual.status).not.toContain("code:local_filter");
+    db.close();
+  });
+
   it("preserves an explicit empty turn-start layer selection for evaluation ablations", async () => {
     const { db, service } = createTestService();
     const session = service.openSession({
