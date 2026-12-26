@@ -1,3 +1,4 @@
+import { TurnValidity } from "./turn-validity.js";
 import { selectTurnHits } from "./turn-filter.js";
 import { skillInjectionDescription } from "./skill-injection-description.js";
 import type {
@@ -1840,9 +1841,11 @@ export class RetrievalService {
       : requestedSemanticLayers;
     const searchAt = Date.now();
     const includeUserMemory = !onboardingFirstReportHit && semanticLayers.includes("L1");
-    const userMemoryCount = includeUserMemory
-      ? this.deps.repos.userMemories.listActive(context.userId).length
-      : 0;
+    const activeUsers = includeUserMemory ? this.deps.repos.userMemories.listActive(context.userId) : [];
+    const userMemoryCount = activeUsers.length;
+    // 在排序、Episode 聚合和同轮合并前过滤。显式历史回忆与手动查询沿用原逻辑。
+    const validity = (codeTurn || localTurn) && !onboardingFirstReportHit && process.env.MEMMY_RECALL_VALIDITY !== "0"
+      ? new TurnValidity(activeUsers) : undefined;
     const candidateCount = onboardingFirstReportHit
       ? 1
       : semanticLayers.length === 0
@@ -1886,6 +1889,7 @@ export class RetrievalService {
           limit: parallelLaneLimit,
           mode: retrievalMode,
           fastTurn,
+          validity,
           excludeTraceRawTurnIds: recentRawTurnIds,
           targetSkillId: request.targetSkillId,
           currentAgentId: context.namespace.source
@@ -1909,6 +1913,8 @@ export class RetrievalService {
     };
     const userMemoryOutput = includeUserMemory && !timeFilter
       ? await this.retrieveUserMemories({
+          activeUsers,
+          validity,
           userId: context.userId,
           query: retrievalQuery,
           queryVectorText,
@@ -1960,13 +1966,17 @@ export class RetrievalService {
     const l1CandidateIds = memories
       .filter((memory) => memory.memoryLayer === "L1")
       .map((memory) => memory.id);
+    const validityCounts = validity?.counts();
+    const excluded = Array.from(validity?.dropped ?? [], ([id, reason]) => ({ id, reason: "validity:" + reason }));
     const candidateMemoryIds = uniq([
       ...memories.map((memory) => memory.id),
-      ...userMemoryCandidateIds
+      ...userMemoryCandidateIds,
+      ...excluded.map(row => row.id)
     ]);
     const sourceMemoryIds = contextPacket.sourceMemoryIds;
     const hitIds = new Set(hits.flatMap((hit) => hit.memberMemoryIds ?? [hit.id]));
     const dropped = [
+      ...excluded,
       ...contextPacket.droppedDueToBudget,
       ...memories
         .filter((memory) => !hitIds.has(memory.id))
@@ -2023,6 +2033,7 @@ export class RetrievalService {
         request: {
           ...request,
           ...(timeFilter ? { timeFilter } : {}),
+          ...(validity ? { turnValidity: validityCounts } : {}),
           recallEvidence: {
             hits: injectedHits,
             sections: injectedContext.sections
@@ -2047,6 +2058,7 @@ export class RetrievalService {
       },
       status: uniq([
         ...filteredHits.status,
+        ...Object.keys(validityCounts ?? {}).map(reason => "validity:" + reason),
         ...(dynamicCurrentQuery ? ["dynamic_current:refresh_required"] : []),
         ...(stalePolicyIds.size > 0 ? ["policy:revalidation_required"] : []),
         ...(!this.deps.memoryAddEnabled() ? ["memory_add:disabled:no_recall_log"] : [])
@@ -2079,6 +2091,7 @@ export class RetrievalService {
         droppedByLlm: retrieval.hits.filter((hit) => !keptIds.has(hit.id)).map(toSearchCandidateLog),
         stats: {
           raw: memories.length,
+          ...(validity ? { turnValidity: validityCounts } : {}),
           ranked: retrieval.hits.length,
           droppedByThreshold: retrieval.debug.droppedByThreshold,
           topRelevance: retrieval.debug.topRelevance,
@@ -2137,6 +2150,8 @@ export class RetrievalService {
   }
 
   private async retrieveUserMemories(input: {
+    activeUsers: UserMemoryRecord[];
+    validity?: TurnValidity;
     userId: string;
     query: string;
     queryVectorText: string;
@@ -2147,7 +2162,7 @@ export class RetrievalService {
     const compiled = compileRetrievalQuery(input.query, input.queryExtract, {
       domain: this.retrievalTuningConfig().domain
     });
-    const active = this.deps.repos.userMemories.listActive(input.userId);
+    const active = input.activeUsers;
     if (active.length === 0) return { hits: [], memories: [] };
     const queryVector = active.some((memory) => memory.embedding?.length)
       ? await this.queryVector(input.queryVectorText)
@@ -2171,7 +2186,8 @@ export class RetrievalService {
     for (const hit of routeHits) {
       bestScoreById.set(hit.id, Math.max(bestScoreById.get(hit.id) ?? 0, hit.score));
     }
-    const memories = this.deps.repos.userMemories.getMany([...bestScoreById.keys()])
+    const candidates = this.deps.repos.userMemories.getMany([...bestScoreById.keys()]);
+    const memories = (input.validity?.filterUsers(candidates) ?? candidates)
       .sort((left, right) =>
         (bestScoreById.get(right.id) ?? 0) - (bestScoreById.get(left.id) ?? 0) ||
         right.updatedAt.localeCompare(left.updatedAt)
@@ -2184,6 +2200,7 @@ export class RetrievalService {
   }
 
   private async retrieveSearchMemories(input: {
+    validity?: TurnValidity;
     fastTurn?: boolean;
     userId: string;
     query: string;
@@ -2225,7 +2242,7 @@ export class RetrievalService {
         currentAgentId: input.currentAgentId,
         config
       });
-      const memories = candidatePool.memories;
+      const memories = input.validity?.filterAgent(candidatePool.memories) ?? candidatePool.memories;
       if (memories.length === 0) {
         return { retrieval: emptyRetrievalResult(), memories };
       }
