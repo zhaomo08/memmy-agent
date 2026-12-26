@@ -7,6 +7,17 @@ const keepAliveDispatcher = new Agent({ keepAliveTimeout: 300_000, keepAliveMaxT
 
 const logger = createMemoryLogger("model-http");
 
+export class SummaryRateLimit extends Error {
+  constructor(message: string, readonly retryAfterMs: number) { super(message); }
+}
+
+function retryAfterMs(header: string | null): number {
+  const value = header?.trim();
+  if (!value) return 0;
+  const ms = /^\d+$/.test(value) ? Number(value) * 1000 : Date.parse(value) - Date.now();
+  return Number.isFinite(ms) ? Math.max(0, Math.min(ms, 86_400_000)) : 0;
+}
+
 export async function postJsonWithRetry<T>(
   input: {
     provider: string;
@@ -37,13 +48,19 @@ export async function postJsonWithRetry<T>(
         } as RequestInit);
         const text = await response.text();
         if (!response.ok) {
-          throw new Error(formatHttpFailure(input.provider, response, text));
+          const message = formatHttpFailure(input.provider, response, text);
+          if (response.status === 429 && input.operation === "capture.summarize") {
+            throw new SummaryRateLimit(message, retryAfterMs(response.headers.get("retry-after")));
+          }
+          throw new Error(message);
         }
         return parseJsonResponse<T>(input.provider, response, text);
       } finally {
         clearTimeout(timeout);
       }
     } catch (error) {
+      // 摘要队列负责延迟重试，避免在 HTTP 层占用租约并重复请求。
+      if (error instanceof SummaryRateLimit) throw error;
       lastError = error;
       if (attempt < input.maxRetries) {
         const delayMs = Math.min(1_000 * Math.pow(2, attempt), 8_000);

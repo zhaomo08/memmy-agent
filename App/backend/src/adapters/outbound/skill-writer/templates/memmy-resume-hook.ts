@@ -14,7 +14,7 @@ import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import { appendFile, readFile, unlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join, isAbsolute } from "node:path";
+import { join, isAbsolute, resolve } from "node:path";
 
 const SOURCE = ${JSON.stringify(options.source)};
 const MODE = ${JSON.stringify(options.mode)};
@@ -178,7 +178,9 @@ async function captureCompletedTurn(payload) {
     return;
   }
   const transcriptPath = normalizeText(payload.transcript_path || payload.transcriptPath);
-  const transcriptMessages = transcriptPath ? await readTranscriptMessages(transcriptPath) : [];
+  const evidence = metricsEnabled() && pending?.codePaths?.length
+    ? readEvidence(pending.query, workspacePath(payload), pending.codePaths) : null;
+  const transcriptMessages = transcriptPath ? await readTranscriptMessages(transcriptPath, evidence) : [];
   const query = sanitizeCaptureText(
     normalizeText(pending && pending.query) ||
     latestMessageText(transcriptMessages, "user") ||
@@ -219,7 +221,8 @@ async function captureCompletedTurn(payload) {
   });
   if (Array.isArray(pending?.codePaths) && pending.codePaths.length) {
     await contextMetric({ phase: "complete", injected: pending.codePaths.length,
-      referenced: pending.codePaths.filter(path => answer.includes(path)).length });
+      referenced: pending.codePaths.filter(path => answer.includes(path)).length,
+      confirmedReads: evidence?.count() ?? null });
   }
   await clearTurnState(payload);
 }
@@ -252,8 +255,71 @@ function lookupCode(binary, terms, cwd) {
   });
 }
 
+function metricsEnabled() {
+  const flag = process.env.MEMMY_CONTEXT_METRICS;
+  return flag === "1" || (flag === undefined && existsSync(join(homedir(), ".memmy", "context-metrics.enabled")));
+}
+
+// 仅记录本轮可配对的工具回执。不能观察读文件行为时返回未知。
+function readEvidence(query, cwd, paths) {
+  const calls = new Map();
+  const reads = new Set();
+  let active = false;
+  let observed = false;
+  function start(id, name, input) {
+    if (!active || !id) return;
+    let path;
+    if (["Read", "read_file", "view_file"].includes(name)) {
+      path = input?.file_path || input?.path || input?.AbsolutePath;
+    } else if (name === "exec_command") {
+      path = /^(?:\/bin\/)?cat(?: --)? ([\p{L}\p{N}_.@+/-]+)$/u.exec(input?.cmd || "")?.[1];
+    }
+    const base = input?.workdir || cwd;
+    if (typeof path !== "string" || (!isAbsolute(path) && !isAbsolute(base || ""))) return;
+    calls.set(id, isAbsolute(path) ? resolve(path) : resolve(base, path));
+  }
+  function finish(id, success) {
+    if (!active || !calls.has(id)) return;
+    const path = calls.get(id);
+    calls.delete(id);
+    observed = true;
+    if (success && paths.includes(path)) reads.add(path);
+  }
+  return {
+    count: () => active && observed ? reads.size : null,
+    accept(record, msg) {
+      const p = record?.payload;
+      const blocks = record?.message?.content;
+      if (Array.isArray(blocks)) {
+        for (const b of blocks) {
+          if (record.type === "user" && b?.type === "tool_result") {
+            finish(b.tool_use_id, !b.is_error && Boolean(b.content));
+          } else if (record.type === "assistant" && b?.type === "tool_use") {
+            start(b.id, b.name, b.input);
+          }
+        }
+        if (blocks.some(b => b?.type === "tool_result")) return;
+      }
+      if (msg?.role === "user") {
+        active = sanitizeCaptureText(msg.text) === query;
+        observed = false;
+        calls.clear();
+        reads.clear();
+      }
+      if (record?.type !== "response_item") return;
+      if (p?.type === "function_call") start(p.call_id, p.name, parseJson(p.arguments));
+      if (p?.type === "function_call_output") {
+        const result = typeof p.output === "string" ? p.output : "";
+        const parsed = parseJson(result);
+        finish(p.call_id, parsed?.exit_code === 0 || parsed?.metadata?.exit_code === 0 ||
+          /^(?:Chunk ID: [^\n]+\n)?(?:Wall time: [^\n]+\n)?Process exited with code 0\n/u.test(result));
+      }
+    }
+  };
+}
+
 async function contextMetric(fields) {
-  if (process.env.MEMMY_CONTEXT_METRICS !== "1") return;
+  if (!metricsEnabled()) return;
   await appendFile(new URL("./memmy-context-metrics.jsonl", import.meta.url),
     JSON.stringify({ source: SOURCE, ...fields }) + "\n", { mode: 0o600 }).catch(() => {});
 }
@@ -264,7 +330,7 @@ async function startCapturedTurn(payload, prompt) {
     return null;
   }
   const startedAt = Date.now();
-  const followup = /^(?:继续(?:吧|执行|(?:执行)?(?:后续|下一步|之前的|原来的?)计划|下一步|按计划(?:执行)?)?|好的?|可以|是的?|执行吧|ok(?:ay)?|continue|go ahead)[！!。.，,\s]*$/iu.test(query);
+  const followup = /^(?:继续(?:吧|执行|(?:进入)?下一阶段(?:吧|计划)?|(?:执行)?(?:后续|下一步|之前的|原来的?)计划|下一步|按计划(?:执行)?)?|好的?|可以|是的?|执行吧|ok(?:ay)?|continue|go ahead)[！!。.，,\s]*$/iu.test(query);
   const code = !followup && /代码|函数|修复|重构|接口|源码|编译|调试|单元测试|仓库|实现|开发|\b(?:implement|refactor|fix|debug|bug|hook|api|class|function)\b|\.(?:tsx?|jsx?|mjs|py|rs|go|java)\b/iu.test(query);
   const cwd = workspacePath(payload);
   const terms = code ? codeTerms(query) : "";
@@ -337,12 +403,13 @@ async function startCapturedTurn(payload, prompt) {
   return { injectedContext: [memory, locations].filter(Boolean).join("\n\n") };
 }
 
-async function readTranscriptMessages(filePath) {
+async function readTranscriptMessages(filePath, evidence) {
   const content = await readFile(filePath, "utf8").catch(() => "");
   const messages = [];
   for (const line of content.split(/\r?\n/u)) {
     const item = parseJson(line);
     const extracted = transcriptMessageFromRecord(item);
+    try { evidence?.accept(item, extracted); } catch { /* 可选统计不得中断归档。 */ }
     if (extracted) {
       messages.push(extracted);
     }

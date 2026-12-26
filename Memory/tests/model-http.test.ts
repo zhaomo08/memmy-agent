@@ -6,6 +6,14 @@ afterEach(() => {
 });
 
 describe("model HTTP responses", () => {
+  it("摘要限流只发一次，保留服务端等待时间", async () => {
+    const fetchMock = vi.fn(async () => new Response("busy", {status: 429, headers: {"Retry-After": "180"}}));
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(postJsonWithRetry({ provider: "test", operation: "capture.summarize", url: "https://invalid.example",
+      body: {}, timeoutMs: 1000, maxRetries: 2 })).rejects.toMatchObject({ retryAfterMs: 180000 });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it("reports an HTML 404 as an endpoint error before parsing JSON", async () => {
     vi.stubGlobal("fetch", vi.fn<typeof fetch>(async () => new Response(
       "<!doctype html><html><body>Not Found</body></html>",

@@ -2720,6 +2720,18 @@ export class RuntimeRepository {
       ? `AND target_memory_id IN (${targetMemoryIds.map(() => "?").join(", ")})`
       : "";
     const transaction = this.db.transaction(() => {
+      // 在冷却期间，新进的摘要也等待。已有更晚的计划时间不提前。
+      const cooldown = this.db.prepare(
+        "SELECT MAX(json_extract(payload_json, '$.summaryCooldown')) AS until_at " +
+        "FROM evolution_jobs WHERE status IN ('queued','failed') AND job_type IN ('trace_summary','import_summary')"
+      ).get() as { until_at: string | null };
+      if (cooldown.until_at && cooldown.until_at > at) {
+        this.db.prepare(
+          `UPDATE evolution_jobs SET payload_json = json_set(payload_json, '$.runAfter', ?)
+           WHERE status = 'queued' AND job_type IN ('trace_summary','import_summary')
+             AND COALESCE(json_extract(payload_json, '$.runAfter'), '') < ?`
+        ).run(cooldown.until_at, cooldown.until_at);
+      }
       const candidates = this.db
         .prepare(
           `SELECT *, ${evolutionJobPrioritySql()} AS queue_priority
@@ -2894,6 +2906,17 @@ export class RuntimeRepository {
       }));
     });
     return transaction();
+  }
+
+  deferRateLimitedSummary(job: EvolutionJobRecord, error: string, until: string, at: string): EvolutionJobRecord | undefined {
+    // 单次条件更新，避免覆盖已删除、已完成或重新租出的任务。
+    const result = this.db.prepare(
+      `UPDATE evolution_jobs SET status = 'queued', leased_until = NULL, last_error = ?, updated_at = ?,
+         payload_json = json_set(payload_json, '$.runAfter', ?, '$.summaryCooldown', ?)
+       WHERE id = ? AND status = 'leased' AND attempts = ? AND attempts < max_attempts
+         AND job_type IN ('trace_summary','import_summary')`
+    ).run(error, at, until, until, job.id, job.attempts);
+    return result.changes ? this.getJob(job.id) : undefined;
   }
 
   failJob(id: string, error: string, at = nowIso()): EvolutionJobRecord | undefined {

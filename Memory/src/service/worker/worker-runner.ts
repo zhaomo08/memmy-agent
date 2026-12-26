@@ -4,6 +4,7 @@
  * Read-only behavior, durable write helpers, and job-specific execution are
  * injected explicitly so this module has no service-class dependency.
  */
+import { SummaryRateLimit } from "../../model/http.js";
 import type { Embedder } from "../../model/types.js";
 import {
   retrievalDocumentIsCurrent,
@@ -543,6 +544,20 @@ export class WorkerRunner {
     const errorMessage = processingStageForJob(job.jobType)
       ? sanitizeProcessingError(error)
       : error instanceof Error ? error.message : String(error);
+    if (processingStageForJob(job.jobType) === "summary" && job.attempts < job.maxAttempts &&
+        (error instanceof SummaryRateLimit || /^(?:[\w.-]+ HTTP )?429\b/i.test(errorMessage))) {
+      const at = this.deps.nowIso();
+      const waitMs = Math.max(error instanceof SummaryRateLimit ? error.retryAfterMs : 0,
+        Math.min(900_000, 60_000 * 5 ** (job.attempts - 1)));
+      const until = new Date(Date.parse(at) + waitMs).toISOString();
+      const deferred = this.deps.repos.runtime.deferRateLimitedSummary(job, errorMessage, until, at);
+      if (deferred) {
+        this.deps.appendJobChange(deferred, "queued", job);
+        this.updateProcessingAfterJobFailure(deferred, errorMessage);
+        workerLogger.warn("summary.deferred", { jobId: job.id, attempt: job.attempts, until });
+      }
+      return { succeeded: 0, failed: 1, ref: jobToRef(deferred ?? this.deps.repos.runtime.getJob(job.id) ?? job) };
+    }
     const failedJob = this.deps.repos.runtime.failJob(job.id, errorMessage) ?? {
       ...job,
       status: "failed" as const,

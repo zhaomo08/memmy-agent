@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   DEFAULT_MEMMY_CONFIG,
   MemoryDb,
@@ -557,8 +557,22 @@ describe("MemoryService / import / processing", () => {
       stage: "summary",
       ...firstFailure
     });
-    await service.runWorkerOnce(1);
-    await service.runWorkerOnce(1);
+    const delayed = (await service.runWorkerOnce(1)).jobs;
+    expect(delayed.some(job => job.targetMemoryId === added.id)).toBe(false);
+    const due = () => Date.parse((db.db.prepare(
+      "SELECT json_extract(payload_json, '$.runAfter') as due FROM evolution_jobs WHERE target_memory_id = ? AND status = 'queued'"
+    ).get(added.id) as { due: string }).due);
+    const firstDue = due();
+    expect(firstDue - Date.now()).toBeGreaterThan(55000);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(firstDue + 10);
+      await service.runWorkerOnce(1);
+      const nextDue = due();
+      expect(nextDue - Date.now()).toBe(300000);
+      vi.setSystemTime(nextDue + 10);
+      await service.runWorkerOnce(1);
+    } finally { vi.useRealTimers(); }
     const secondFailure = service.memoryProcessingStatus([added.id], { namespace }).items[0];
     expect(secondFailure).toMatchObject({
       state: "failed",
@@ -602,6 +616,39 @@ describe("MemoryService / import / processing", () => {
     expect(llmCalls.filter((call) => call.options.operation === "capture.summarize")).toHaveLength(1);
 
     db.close();
+  });
+
+  it("摘要限流跨重启保留，并让后来任务等待，恢复后不重复入库", async () => {
+    const db = new MemoryDb({ path: join(createTestRoot("summary-delay-"), "memory.sqlite") });
+    const namespace = { source: "codex", profileId: "default", userId: "throttled" };
+    const base = createBatchReflectionLlm([], "summary after cool down");
+    let busy = true;
+    const llm: LlmClient = {
+      ...base,
+      async completeJson<T extends Record<string, unknown>>(messages: LlmMessage[], opts: LlmCompletionOptions): Promise<T> {
+        if (busy) throw new Error("openai_compatible HTTP 429: cooling down");
+        return base.completeJson<T>(messages, opts);
+      }
+    };
+    const make = () => createTestMemoryService({ db, mode: "dev", llm, embedder: createCapturingEmbedder([]) });
+    const service = make();
+    const a = addAgentSourceImport(service, namespace, "first summary", "throttle-first");
+    await service.runWorkerOnce(1);
+    const next = service.nextWorkerRunAt();
+    expect(next).toBeGreaterThan(Date.now() + 55000);
+    const restarted = make();
+    restarted.reconcileWorkerStartup();
+    const b = addAgentSourceImport(restarted, namespace, "second summary", "throttle-second");
+    expect((await restarted.runWorkerOnce(4)).leased).toBe(0);
+    expect(restarted.nextWorkerRunAt()).toBe(next);
+    busy = false;
+    vi.useFakeTimers({toFake:["Date"]});
+    try {
+      vi.setSystemTime(next! + 1);
+      await runWorkerRounds(restarted, 3, 4);
+      const rows = restarted.memoryProcessingStatus([a.id, b.id], {namespace}).items;
+      expect(rows.map(item=>item.state)).toEqual(["ready","ready"]);
+    } finally { vi.useRealTimers(); db.close(); }
   });
 
   it("classifies an HTML model response as a model endpoint configuration failure", async () => {
