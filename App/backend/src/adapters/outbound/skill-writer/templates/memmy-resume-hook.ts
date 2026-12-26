@@ -178,8 +178,11 @@ async function captureCompletedTurn(payload) {
     return;
   }
   const transcriptPath = normalizeText(payload.transcript_path || payload.transcriptPath);
-  const evidence = metricsEnabled() && pending?.codePaths?.length
-    ? readEvidence(pending.query, workspacePath(payload), pending.codePaths) : null;
+  const paths = Array.isArray(pending?.codePaths) ? pending.codePaths : [];
+  const sources = memorySources(pending);
+  const tracking = metricsEnabled() && (paths.length || sources.length);
+  const evidence = tracking
+    ? readEvidence(pending.query, platformTurnId(payload), workspacePath(payload), paths, sources) : null;
   const transcriptMessages = transcriptPath ? await readTranscriptMessages(transcriptPath, evidence) : [];
   const query = sanitizeCaptureText(
     normalizeText(pending && pending.query) ||
@@ -219,10 +222,14 @@ async function captureCompletedTurn(payload) {
     source: SOURCE,
     sourceMemoryIds: Array.isArray(pending && pending.sourceMemoryIds) ? pending.sourceMemoryIds : undefined
   });
-  if (Array.isArray(pending?.codePaths) && pending.codePaths.length) {
-    await contextMetric({ phase: "complete", injected: pending.codePaths.length,
-      referenced: pending.codePaths.filter(path => answer.includes(path)).length,
-      confirmedReads: evidence?.count() ?? null });
+  if (tracking) {
+    const readRanks = evidence.ranks();
+    const mentioned = new Set(answer.match(/[a-zA-Z0-9_-]+/gu) || []);
+    await contextMetric({ phase: "complete", injected: paths.length,
+      referenced: paths.filter(path => answer.includes(path)).length,
+      confirmedReads: readRanks?.length ?? null, readRanks,
+      memorySources: sources.length, memoryMentions: sources.filter(id => mentioned.has(id)).length,
+      memoryGets: evidence.gets() });
   }
   await clearTurnState(payload);
 }
@@ -260,40 +267,66 @@ function metricsEnabled() {
   return flag === "1" || (flag === undefined && existsSync(join(homedir(), ".memmy", "context-metrics.enabled")));
 }
 
-// 仅记录本轮可配对的工具回执。不能观察读文件行为时返回未知。
-function readEvidence(query, cwd, paths) {
+function memorySources(state) {
+  return Array.isArray(state?.sourceMemoryIds)
+    ? [...new Set(state.sourceMemoryIds.filter(id => typeof id === "string" && id))] : [];
+}
+
+// 严格识别单个命令。不执行转录中的代码，也不猜测管道、变量或复合命令的结果。
+function readTarget(name, input, cwd) {
+  let path;
+  if (["Read", "read_file", "view_file"].includes(name)) {
+    path = input?.file_path || input?.path || input?.AbsolutePath;
+  } else if (name === "exec_command" || name === "Bash") {
+    const cmd = normalizeText(name === "Bash" ? input?.command : input?.cmd);
+    const get = /^memmy-memory +get +([a-zA-Z0-9_-]+)(?: +--source +[a-zA-Z0-9_-]+)?$/u.exec(cmd);
+    if (get) return { kind: "memory", value: get[1] };
+    const match = /^(?:(?:\/bin\/)?cat|(?:head|tail)(?: +-n +[1-9]\d*)?|sed +-n +(?:'\d+(?:,\d+)?p'|"\d+(?:,\d+)?p"|\d+(?:,\d+)?p))(?: +--)? +(['"]?)([\p{L}\p{N}_.@+ /-]+)\1$/u.exec(cmd);
+    if (!match || (!match[1] && match[2].includes(" ")) || match[2].startsWith("-")) return;
+    path = match[2];
+  }
+  const base = input?.workdir || cwd;
+  if (typeof path !== "string" || !path || (!isAbsolute(path) && !isAbsolute(base || ""))) return;
+  return { kind: "file", value: isAbsolute(path) ? resolve(path) : resolve(base, path) };
+}
+
+// 按本轮调用 ID 配对。文件和记忆详情分别统计，缺回执时保留未知。
+function readEvidence(query, turnId, cwd, paths, sources) {
   const calls = new Map();
   const reads = new Set();
+  const details = new Set();
+  const observed = new Set();
   let active = false;
-  let observed = false;
+  let transcriptTurn = "";
   function start(id, name, input) {
     if (!active || !id) return;
-    let path;
-    if (["Read", "read_file", "view_file"].includes(name)) {
-      path = input?.file_path || input?.path || input?.AbsolutePath;
-    } else if (name === "exec_command") {
-      path = /^(?:\/bin\/)?cat(?: --)? ([\p{L}\p{N}_.@+/-]+)$/u.exec(input?.cmd || "")?.[1];
-    }
-    const base = input?.workdir || cwd;
-    if (typeof path !== "string" || (!isAbsolute(path) && !isAbsolute(base || ""))) return;
-    calls.set(id, isAbsolute(path) ? resolve(path) : resolve(base, path));
+    const target = readTarget(name, input, cwd);
+    if (target) calls.set(id, target);
   }
   function finish(id, success) {
     if (!active || !calls.has(id)) return;
-    const path = calls.get(id);
+    const { kind, value } = calls.get(id);
     calls.delete(id);
-    observed = true;
-    if (success && paths.includes(path)) reads.add(path);
+    if (success === null) return;
+    observed.add(kind);
+    if (!success) return;
+    if (kind === "file" && paths.includes(value)) reads.add(paths.indexOf(value) + 1);
+    if (kind === "memory" && sources.includes(value)) details.add(value);
   }
   return {
-    count: () => active && observed ? reads.size : null,
+    ranks: () => active && observed.has("file") ? [...reads].sort() : null,
+    gets: () => active && observed.has("memory") ? details.size : null,
     accept(record, msg) {
       const p = record?.payload;
+      if (record?.type === "turn_context" || (record?.type === "event_msg" && p?.type === "task_started")) {
+        transcriptTurn = normalizeText(p?.turn_id);
+        if (turnId && transcriptTurn && turnId !== transcriptTurn) active = false;
+      }
       const blocks = record?.message?.content;
       if (Array.isArray(blocks)) {
         for (const b of blocks) {
-          if (record.type === "user" && b?.type === "tool_result") {
-            finish(b.tool_use_id, !b.is_error && Boolean(b.content));
+          if (record.type === "user" && b?.type === "tool_result" && calls.has(b.tool_use_id)) {
+            finish(b.tool_use_id, b.is_error ? false : contentText(b.content) ? true : null);
           } else if (record.type === "assistant" && b?.type === "tool_use") {
             start(b.id, b.name, b.input);
           }
@@ -301,18 +334,21 @@ function readEvidence(query, cwd, paths) {
         if (blocks.some(b => b?.type === "tool_result")) return;
       }
       if (msg?.role === "user") {
-        active = sanitizeCaptureText(msg.text) === query;
-        observed = false;
+        active = (!turnId || !transcriptTurn || turnId === transcriptTurn) && sanitizeCaptureText(msg.text) === query;
+        observed.clear();
+        details.clear();
         calls.clear();
         reads.clear();
       }
       if (record?.type !== "response_item") return;
+      if (!active) return;
       if (p?.type === "function_call") start(p.call_id, p.name, parseJson(p.arguments));
-      if (p?.type === "function_call_output") {
+      if (p?.type === "function_call_output" && calls.has(p.call_id)) {
         const result = typeof p.output === "string" ? p.output : "";
         const parsed = parseJson(result);
-        finish(p.call_id, parsed?.exit_code === 0 || parsed?.metadata?.exit_code === 0 ||
-          /^(?:Chunk ID: [^\n]+\n)?(?:Wall time: [^\n]+\n)?Process exited with code 0\n/u.test(result));
+        const status = /^(?:Chunk ID: [^\n]+\n)?(?:Wall time: [^\n]+\n)?Process exited with code (\d+)(?:\n|$)/u.exec(result);
+        const exit = parsed?.exit_code ?? parsed?.metadata?.exit_code ?? (status ? Number(status[1]) : null);
+        finish(p.call_id, Number.isInteger(exit) ? exit === 0 : null);
       }
     }
   };
@@ -321,7 +357,7 @@ function readEvidence(query, cwd, paths) {
 async function contextMetric(fields) {
   if (!metricsEnabled()) return;
   await appendFile(new URL("./memmy-context-metrics.jsonl", import.meta.url),
-    JSON.stringify({ source: SOURCE, ...fields }) + "\n", { mode: 0o600 }).catch(() => {});
+    JSON.stringify({ source: SOURCE, day: new Date().toISOString().slice(0, 10), ...fields }) + "\n", { mode: 0o600 }).catch(() => {});
 }
 
 async function startCapturedTurn(payload, prompt) {
@@ -379,6 +415,7 @@ async function startCapturedTurn(payload, prompt) {
   const memory = followup ? "" : normalizeText(turn.injectedContext?.markdown ?? turn.injectedContext);
   const paths = [];
   let locations = "";
+  const maxPaths = process.env.MEMMY_HEIMDALL_MAX_PATHS === "1" ? 1 : 2;
   for (const hit of found.results) {
     const path = hit?.path;
     if (hit?.verdict !== "STRONG" || typeof path !== "string" || !isAbsolute(path) ||
@@ -388,7 +425,7 @@ async function startCapturedTurn(payload, prompt) {
     if (next.length > reserve || next.length + memory.length + 256 > HOOK_DELIVERY_MAX_CHARS) continue;
     locations = next;
     paths.push(path);
-    if (paths.length === 2) break;
+    if (paths.length === maxPaths) break;
   }
   const state = {
     createdAt: new Date().toISOString(),
@@ -403,7 +440,7 @@ async function startCapturedTurn(payload, prompt) {
   await writeTurnState(payload, state);
   await contextMetric({ phase: "start", route: followup ? "followup" : code ? "code" : local ? "local" : "memory",
     elapsedMs: Date.now() - startedAt, memoryStatus, lookup: found.status, lookupMs: found.elapsedMs,
-    candidates: found.results.length, injected: paths.length });
+    candidates: found.results.length, injected: paths.length, memorySources: memorySources(state).length });
   return { injectedContext: [memory, locations].filter(Boolean).join("\n\n") };
 }
 

@@ -19,6 +19,7 @@ if (heim) {
   env.TEST_HEIMDALL_ROOT = heim;
 }
 const run = (cwd, argv) => execFileSync(process.execPath, argv, { cwd, env, stdio: "inherit" });
+run(root, ["--test", "scripts/context-stats.test.mjs"]);
 const vitest = join(root, "node_modules/vitest/vitest.mjs");
 run(join(root, "Memory"), [vitest, "run", "--dir", "tests"]);
 run(join(root, "App/backend"), [vitest, "run", "src/adapters/outbound/skill-writer"]);

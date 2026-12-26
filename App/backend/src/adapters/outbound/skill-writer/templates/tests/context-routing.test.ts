@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { it, expect } from "vitest";
 import { renderMemmyResumeHookScript } from "../memmy-resume-hook.js";
 
-it.each(["claude-code", "codex", "antigravity"] as const)("%s 按任务召回，保留归档并限制联动输出", { timeout: 15000 }, async mode => {
+it.each(["claude-code", "codex", "antigravity"] as const)("%s 按任务召回，保留归档并限制联动输出", { timeout: 30000 }, async mode => {
   const dir = mkdtempSync(join(tmpdir(), "memmy-hook-"));
   const calls: Array<Record<string, unknown>> = [];
   const server = createServer(async (req, res) => {
@@ -39,7 +39,7 @@ it.each(["claude-code", "codex", "antigravity"] as const)("%s 按任务召回，
 
   const run = (prompt: string, options: Record<string,string> = {}, cwd = dir) => new Promise<string>((resolve, reject) => {
     const child = execFile(process.execPath, [script], { env: { ...process.env, MEMMY_CONFIG: config,
-      MEMMY_HEIMDALL_BIN: bin, MEMMY_HEIMDALL_TIMEOUT_MS: "2000", MEMMY_CONTEXT_METRICS: "1", MEMMY_HEIMDALL: "1", MEMMY_CONTEXT_BUDGET: "1800",
+      MEMMY_HEIMDALL_BIN: bin, MEMMY_HEIMDALL_TIMEOUT_MS: "2000", MEMMY_CONTEXT_METRICS: "1", MEMMY_HEIMDALL: "1", MEMMY_HEIMDALL_MAX_PATHS: "2", MEMMY_CONTEXT_BUDGET: "1800",
       ...options } }, (err, stdout) => err ? reject(err) : resolve(stdout));
     child.stdin!.end(JSON.stringify({ session_id: "s", turn_id: "t", prompt, cwd, transcript_path: transcript,
       hook_event_name: prompt ? "UserPromptSubmit" : "Stop", last_assistant_message: "已查看 /repo/a.ts" }));
@@ -93,6 +93,41 @@ it.each(["claude-code", "codex", "antigravity"] as const)("%s 按任务召回，
     expect(fallback).not.toContain("记忆 /repo");
     await run("");
     expect(calls.at(-1)).toMatchObject({ query: "修复 queryTokens 记忆服务慢请求", sourceMemoryIds: [] });
+    writeFileSync(bin, "#!/bin/sh\necho '" + JSON.stringify({ results: [
+      { path: "/repo/a.ts", verdict: "STRONG" }, { path: "/repo/b.ts", verdict: "STRONG" }
+    ] }) + "'");
+    const completed = () => JSON.parse(readFileSync(metrics, "utf8").trim().split("\n").at(-1)!);
+    const finishWith = async (records: unknown[]) => {
+      writeFileSync(transcript, records.map(row => JSON.stringify(row)).join("\n"));
+      await run("");
+      return completed();
+    };
+    const command = (cmd: string) => ({ ...call, payload: { ...call.payload, arguments: JSON.stringify({ cmd }) } });
+    const view = { type: "assistant", message: { content: [
+      { type: "tool_use", id: "v", name: "Read", input: { file_path: "/repo/b.ts" } },
+      { type: "tool_use", id: "g", name: "Bash", input: { command: "memmy-memory get m" } }
+    ] } };
+    const receipt = { type: "user", message: { content: ["v","g"].map(tool_use_id =>
+      ({ type: "tool_result", tool_use_id, content: "PRIVATE_RESULT" })) } };
+    expect(await run("修复 queryTokens 函数")).toContain("/repo/b.ts");
+    const record = await finishWith([user, view, receipt, command("sed -n '2,8p' /repo/b.ts"), ok,
+      command("memmy-memory get m --source codex"), ok]);
+    expect(record).toMatchObject({ injected: 2, readRanks: [2], referenced: 1, confirmedReads: 1,
+      memorySources: 1, memoryGets: 1, memoryMentions: 0 });
+    expect(record.day).toMatch(/^\d{4}-\d\d-\d\d$/u);
+    expect(await run("修复 queryTokens 函数", { MEMMY_HEIMDALL_MAX_PATHS: "1" })).not.toContain("/repo/b.ts");
+    expect(await finishWith([user, command("cat /repo/a.ts | head"), ok, call,
+      { ...ok, payload: { ...ok.payload, output: "still running" } },
+      command("memmy-memory get m-other"), ok])).toMatchObject({ injected: 1, readRanks: null, memoryGets: 0 });
+    await run("修复 queryTokens 函数");
+    expect(await finishWith([{ type: "turn_context", payload: { turn_id: "prior" } }, user, call, ok]))
+      .toMatchObject({ confirmedReads: null, memoryGets: null });
+    await run("修复 queryTokens 函数");
+    expect(await finishWith([user, command("head -n 20 /repo/a.ts"), ok,
+      command("memmy-memory get m"), ok])).toMatchObject({ readRanks: [1], memoryGets: 1 });
+    await run("普通讨论");
+    expect(await finishWith([])).toMatchObject({ injected: 0, memorySources: 1, memoryGets: null });
+    expect(readFileSync(metrics, "utf8")).not.toMatch(/PRIVATE_RESULT|m-other|prior|\/repo/);
     writeFileSync(bin, "#!/usr/bin/env node\nsetTimeout(()=>{},5000)");
     expect(await run("修复 queryTokens 函数", { MEMMY_HEIMDALL_TIMEOUT_MS: "70" })).toContain("记忆");
     expect(await run("记忆服务慢请求", { MEMMY_START_TIMEOUT_MS: "150" })).not.toContain("记忆");
