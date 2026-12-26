@@ -17,7 +17,8 @@
 
 Codex、Claude Code 与 AGY 由同一份 [Hook 模板](App/backend/src/adapters/outbound/skill-writer/templates/memmy-resume-hook.ts) 生成。安装新版应用后，从「跨 Agent 接入」刷新各客户端原有 Hook 即可。无需新增 Hook 或 MCP。
 
-- 单独说“继续”“继续下一阶段”“好的”时，仍开启本轮并在 Stop 时归档，给检索服务传空层。带新内容的请求走正常检索。
+- 单独说“继续”“继续下一阶段”“做第一条改进”“就按第二个”“好的”时，仍开启本轮并在 Stop 时归档，给检索服务传空层。带新内容的请求走正常检索。
+- 普通请求走本地召回。跳过前置模型抽词、改写与复筛，保留索引和向量候选，按用户原文筛选去重，最多取两项，可不注入。具体代码任务沿用代码筛选，明确回忆、时间线和手动检索保留深度路径。深度前置在复筛失败时也会执行本地相关性检查。两项指候选，合并候选可能包含多个来源 ID。
 - 编程请求使用仓库名称辅助召回，保留索引和向量查询，通过本地规则筛选，跳过模型抽词、改写和复筛。主仓库与 Git worktree 共享仓库标识，各自保留独立工作区与会话。过滤失效的本机只读技能，在自动注入时去除重复、低相关和超预算的代码任务记忆。
 - 若已安装支持 `heimdall context` 的本地 CLI，Hook 会并行查询，最多补两个经核实的代码位置。向量默认关闭，检索失败或超时仍可使用 Memmy。定位信息计入同一轮预算，默认预留最多 240 个字符。Stop 只记录本轮输入、输出和 Memmy 来源，不把代码位置当作记忆 ID。
 
@@ -26,10 +27,23 @@ Codex、Claude Code 与 AGY 由同一份 [Hook 模板](App/backend/src/adapters/
 | `MEMMY_HEIMDALL` | 设为 `0` 关闭代码联动 |
 | `MEMMY_HEIMDALL_BIN` | `~/.local/bin/heimdall`，覆盖时提供可信的绝对路径 |
 | `MEMMY_HEIMDALL_TIMEOUT_MS` | 500 毫秒 |
-| `MEMMY_START_TIMEOUT_MS` | 代码和承接请求默认 3500 毫秒，其他任务默认 6500 毫秒。超时保留代码定位和 Stop 所需的输入 |
+| `MEMMY_START_TIMEOUT_MS` | 普通请求默认 1500 毫秒，代码和承接请求 3500 毫秒，深度路径 6500 毫秒。超时保留代码定位和 Stop 所需的输入 |
+| `MEMMY_FAST_RECALL` | 设为 `0` 可让普通请求恢复原深度检索，服务端的前置降级筛选仍生效 |
 | `MEMMY_CONTEXT_METRICS` | 设为 `1` 在 Hook 目录写入 `memmy-context-metrics.jsonl`，记录类型、耗时和数量，默认关闭 |
 
 统计中的 `referenced` 表示回答包含注入路径的完整字符串，不能据此认定助手实际打开或使用了该文件。统计文件不含对话、源码、路径或会话 ID。
+
+### 回归与安装核对
+
+在仓库根目录执行 `npm ci` 和 `npm run build -w @memmy/local-api-contracts` 后，可运行以下检查。测试使用本机 Node 的 SQLite 原生模块，打包后若 ABI 不符，先运行 `npm rebuild better-sqlite3`。
+
+```bash
+node scripts/eval-recall.mjs
+node scripts/eval-recall.mjs --heimdall /path/to/heimdall-worktree
+node scripts/verify-runtime.mjs
+```
+
+第一条使用模拟数据检查记忆和三端 Hook。第二条额外调用指定的 Heimdall 和本机项目路径评测，工作区与主目录应属于同一个受监听仓库。第三条在打包安装并刷新三端 Hook 后执行，核对应用内构建提交、模板及三个已安装脚本。macOS 打包将提交和跟踪文件修改标志写入 `dist/runtime/build-info.json`。开发集成使用 develop，普通推送运行回归，正式发布仍使用原有 fork 标签流程。
 
 ### 观察召回效果和摘要队列
 

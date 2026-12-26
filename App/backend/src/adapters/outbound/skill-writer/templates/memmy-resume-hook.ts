@@ -330,9 +330,13 @@ async function startCapturedTurn(payload, prompt) {
     return null;
   }
   const startedAt = Date.now();
-  const followup = /^(?:继续(?:吧|执行|(?:进入)?下一阶段(?:吧|计划)?|(?:执行)?(?:后续|下一步|之前的|原来的?)计划|下一步|按计划(?:执行)?)?|好的?|可以|是的?|执行吧|ok(?:ay)?|continue|go ahead)[！!。.，,\s]*$/iu.test(query);
-  const code = !followup && /代码|函数|修复|重构|接口|源码|编译|调试|单元测试|仓库|实现|开发|\b(?:implement|refactor|fix|debug|bug|hook|api|class|function)\b|\.(?:tsx?|jsx?|mjs|py|rs|go|java)\b/iu.test(query);
+  const fast = process.env.MEMMY_FAST_RECALL !== "0";
+  const referential = /^(?:请|那就|就)?(?:(?:做|选|用|执行|按|按照|继续做)第[一二三四五六七八九十0-9]+(?:个|项|条|步)(?:方案|改进|优化|执行|实施)?|按(?:照)?(?:你|上面|刚才)?(?:的|这个)?(?:计划|方案|建议)(?:来)?(?:做|执行|实施|进行|优化)?)[吧！!。.，,\s]*$/iu.test(query);
+  const followup = (fast && referential) || /^(?:继续(?:吧|执行|(?:进入)?下一阶段(?:吧|计划)?|(?:执行)?(?:后续|下一步|之前的|原来的?)计划|下一步|按计划(?:执行)?)?|好的?|可以|是的?|执行吧|ok(?:ay)?|continue|go ahead)[！!。.，,\s]*$/iu.test(query);
+  const history = /你还记得|上次|回忆|回顾|之前(?:我|我们|咱们)?(?:说|聊|讨论|提|做)|(?:查找|搜索|查询|找回).{0,8}(?:记忆|历史|对话)|(?:昨天|前天|上周|上个月).{0,10}(?:做|聊|说|记录|讨论)|\b(?:last time|do you remember|previously we|what did we)\b/iu.test(query);
+  const code = !followup && !history && /代码|函数|修复|重构|接口|源码|编译|调试|单元测试|仓库|实现|开发|\b(?:implement|refactor|fix|debug|bug|hook|api|class|function)\b|\.(?:tsx?|jsx?|mjs|py|rs|go|java)\b/iu.test(query);
   const cwd = workspacePath(payload);
+  const local = fast && !followup && !history && !code;
   const terms = code ? codeTerms(query) : "";
   const binary = process.env.MEMMY_HEIMDALL_BIN || join(homedir(), ".local", "bin", "heimdall");
   const enabled = terms && isAbsolute(cwd || "") && process.env.MEMMY_HEIMDALL !== "0" &&
@@ -348,7 +352,7 @@ async function startCapturedTurn(payload, prompt) {
   let turn = {};
   let memoryStatus = "ok";
   try {
-    const client = await createMemmyClient(AbortSignal.timeout(envInt("MEMMY_START_TIMEOUT_MS", code || followup ? 3500 : 6500, 100, 45000)));
+    const client = await createMemmyClient(AbortSignal.timeout(envInt("MEMMY_START_TIMEOUT_MS", local ? 1500 : code || followup ? 3500 : 6500, 100, 45000)));
     const opened = await client.post("/api/v1/sessions/open", {
       sessionId: externalSessionId,
       source: SOURCE,
@@ -364,7 +368,7 @@ async function startCapturedTurn(payload, prompt) {
       turnId: requestedTurnId,
       query,
       layers: followup ? [] : undefined,
-      contextHints: code ? { taskKind: "code" } : followup ? { taskKind: "followup" } : undefined,
+      contextHints: code ? { taskKind: "code" } : followup ? { taskKind: "followup" } : local ? { taskKind: "local" } : undefined,
       contextBudget: CONTEXT_BUDGET - reserve
     });
   } catch (error) {
@@ -397,7 +401,7 @@ async function startCapturedTurn(payload, prompt) {
     answer: ""
   };
   await writeTurnState(payload, state);
-  await contextMetric({ phase: "start", route: followup ? "followup" : code ? "code" : "memory",
+  await contextMetric({ phase: "start", route: followup ? "followup" : code ? "code" : local ? "local" : "memory",
     elapsedMs: Date.now() - startedAt, memoryStatus, lookup: found.status, lookupMs: found.elapsedMs,
     candidates: found.results.length, injected: paths.length });
   return { injectedContext: [memory, locations].filter(Boolean).join("\n\n") };

@@ -542,6 +542,21 @@ mkdir -p "$RUNTIME_DIR/memory" "$RUNTIME_DIR/memmy-agent" "$CLI_BIN_DIR" "$DMG_H
 mkdir -p "$MIGRATIONS_STAGING_DIR"
 cp "$MIGRATIONS_DIR/package.json" "$MIGRATIONS_STAGING_DIR/package.json"
 cp -R "$MIGRATIONS_DIR/dist" "$MIGRATIONS_STAGING_DIR/dist"
+# 只嵌入版本标识，不打包仓库地址、用户路径或工作树内容。
+node --input-type=module - "$ROOT_DIR" "$RUNTIME_DIR" <<'BUILD_INFO'
+import { execFileSync } from "node:child_process";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+const [root, runtime] = process.argv.slice(2);
+const git = (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8", stdio: ["ignore","pipe","ignore"] }).trim();
+let commit = null, dirty = null;
+try {
+  commit = git("rev-parse", "HEAD");
+  dirty = Boolean(git("status", "--porcelain", "--untracked-files=no"));
+} catch { /* 下载源码包构建时无法取得版本库信息。 */ }
+const { version } = JSON.parse(readFileSync(join(root, "package.json")));
+writeFileSync(join(runtime, "build-info.json"), JSON.stringify({ version, commit, dirty }));
+BUILD_INFO
 cp -R "$MEMORY_DIR/dist/src" "$RUNTIME_DIR/memory/src"
 cp -R "$AGENT_DIR/dist" "$RUNTIME_DIR/memmy-agent/dist"
 create_memory_runtime_manifest "$RUNTIME_DIR/memory"

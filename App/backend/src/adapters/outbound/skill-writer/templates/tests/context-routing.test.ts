@@ -56,6 +56,17 @@ it.each(["claude-code", "codex", "antigravity"] as const)("%s 按任务召回，
     expect(calls.at(-1)?.layers).toEqual([]);
     expect(await run("请继续完成数据分析报告")).toContain("记忆");
     expect(calls.at(-1)).not.toHaveProperty("layers");
+    expect(calls.at(-1)?.contextHints).toEqual({ taskKind: "local" });
+    for (const prompt of ["做第一条改进", "按照你这个计划来实施", "就按第二个"]) {
+      expect(await run(prompt)).not.toContain("记忆");
+      expect(calls.at(-1)?.layers).toEqual([]);
+    }
+    await run("做第一条改进并修复 queryTokens");
+    expect(calls.at(-1)?.contextHints).toEqual({ taskKind: "code" });
+    await run("上次我们怎么修复登录的");
+    expect(calls.at(-1)?.contextHints).toBeUndefined();
+    await run("分析个人电脑维护成本", { MEMMY_FAST_RECALL: "0" });
+    expect(calls.at(-1)?.contextHints).toBeUndefined();
     const output = await run("修复 queryTokens 函数");
     expect(calls.at(-1)).toMatchObject({ contextHints: { taskKind: "code" }, contextBudget: 1560 });
     expect(output).toContain(mode === "antigravity" ? "injectSteps" : "additionalContext");

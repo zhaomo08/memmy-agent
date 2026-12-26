@@ -1,0 +1,27 @@
+name: Recall CI
+on:
+  push:
+    branches: [develop, main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  recall:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    env:
+      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
+      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci
+      - run: cp .env.example .env
+      - run: npm run typecheck -w @memmy/memory
+      - run: npm run typecheck -w @memmy/backend
+      - run: node scripts/eval-recall.mjs

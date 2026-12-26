@@ -1,3 +1,4 @@
+import { selectTurnHits } from "./turn-filter.js";
 import { skillInjectionDescription } from "./skill-injection-description.js";
 import type {
   RetrievalQueryExtract,
@@ -620,6 +621,7 @@ export function buildInjectedContext(
   };
   const memoryById = new Map(contextMemories.map((memory) => [memory.id, memory]));
   const code = retrievalMode === "turn_start" && contextHints?.taskKind === "code";
+  const strictBudget = code || (retrievalMode === "turn_start" && contextHints?.taskKind === "local");
   const seen = new Set<string>();
   const rendered = hits.flatMap((hit) => {
     if (code) {
@@ -652,7 +654,7 @@ export function buildInjectedContext(
   let used = 0;
   for (const rendered of memories) {
     const estimate = rendered.section.tokenEstimate ?? 0;
-    if ((code || sections.length > 0) && used + estimate > budget) {
+    if ((strictBudget || sections.length > 0) && used + estimate > budget) {
       droppedDueToBudget.push({
         id: rendered.section.memoryIds[0] ?? "",
         kind: rendered.section.kind,
@@ -678,7 +680,7 @@ export function buildInjectedContext(
   const fits = (section?: InjectedContext["sections"][number]): boolean => {
     if (!section) return false;
     const estimate = section.tokenEstimate ?? 0;
-    if ((code || sections.length > 0) && used + estimate > budget) return false;
+    if ((strictBudget || sections.length > 0) && used + estimate > budget) return false;
     sections.push(section);
     sourceMemoryIds.push(...section.memoryIds);
     used += estimate;
@@ -1820,6 +1822,8 @@ export class RetrievalService {
     const allowedLayers = retrievalLayersForProfile(retrievalLayersForMode(retrievalMode), tuning);
     // 前置代码请求复用索引、向量与本地相关性判断，避免串行等待抽词、改写和复筛。
     const codeTurn = retrievalMode === "turn_start" && request.contextHints?.taskKind === "code";
+    const localTurn = retrievalMode === "turn_start" && request.contextHints?.taskKind === "local";
+    const fastTurn = codeTurn || localTurn || (retrievalMode === "turn_start" && request.contextHints?.taskKind === "followup");
     const requestedSemanticLayers = request.layers === undefined
       ? allowedLayers
       : request.layers.filter((layer) => allowedLayers.includes(layer));
@@ -1849,7 +1853,7 @@ export class RetrievalService {
           tags: request.tags
         }) + userMemoryCount;
     const retrievalQuery = focusResearchRetrievalQuery(request.query, tuning.domain).text;
-    const queryExtract = !codeTurn && candidateCount > 0 && !onboardingFirstReportHit
+    const queryExtract = !fastTurn && candidateCount > 0 && !onboardingFirstReportHit
       ? await this.extractRetrievalQuery(retrievalQuery)
       : null;
     const queryVectorText = queryExtract?.queryVecText?.trim() || retrievalQuery;
@@ -1881,7 +1885,7 @@ export class RetrievalService {
           tags: request.tags,
           limit: parallelLaneLimit,
           mode: retrievalMode,
-          codeTurn,
+          fastTurn,
           excludeTraceRawTurnIds: recentRawTurnIds,
           targetSkillId: request.targetSkillId,
           currentAgentId: context.namespace.source
@@ -1921,9 +1925,16 @@ export class RetrievalService {
       ? { hits: retrieval.hits, status: ["first_report_handoff:latest_only"] }
       : timeFilter
       ? { hits: retrieval.hits, status: ["time_filter:l1"] }
-      : codeTurn
-      ? { hits: merged.hits, status: ["code:local_filter"] }
+      : fastTurn
+      ? { hits: merged.hits, status: [codeTurn ? "code:local_filter" : "turn:local_filter"] }
       : await this.filterRecallHits(queryVectorText, merged.hits, startedAt + RETRIEVAL_LLM_DEADLINE_MS);
+    // 深度召回超时也只保留有正文证据的前两项。手动搜索不受此上限影响。
+    const fallback = retrievalMode === "turn_start" && filteredHits.status.some(
+      status => status.endsWith("_fallback_cap") || status === "llm_filter:no_llm"
+    );
+    if (!onboardingFirstReportHit && (localTurn || fallback)) {
+      filteredHits.hits = selectTurnHits(request.injectedContextQuery ?? request.query, filteredHits.hits);
+    }
     const hits = onboardingFirstReportHit || timeFilter
       ? filteredHits.hits
       : mmrRecallHits(filteredHits.hits, retrievalLimit, tuning.mmrLambda);
@@ -2173,7 +2184,7 @@ export class RetrievalService {
   }
 
   private async retrieveSearchMemories(input: {
-    codeTurn?: boolean;
+    fastTurn?: boolean;
     userId: string;
     query: string;
     queryVectorText: string;
@@ -2236,7 +2247,7 @@ export class RetrievalService {
       };
     };
 
-    if (input.codeTurn || !this.deps.queryRewriteEnabled()) {
+    if (input.fastTurn || !this.deps.queryRewriteEnabled()) {
       return runQuery(input.query, input.queryVectorText, input.queryExtract);
     }
 

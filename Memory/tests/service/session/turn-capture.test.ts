@@ -20,6 +20,21 @@ const {
 afterEach(cleanup);
 
 describe("MemoryService / session / turn capture", () => {
+  it("普通前置走本地路径，手动与历史查询不受影响", async () => {
+    const { db, service } = createTestService();
+    try {
+      const { sessionId } = service.openSession({
+        namespace: { source: "codex", profileId: "test", userId: "automatic-turn-user" }
+      });
+      const query = "比较视频剪辑流程";
+      const contextHints = { taskKind: "local" };
+      const started = await service.startTurn({ sessionId, query, contextHints });
+      expect(started.status).toContain("turn:local_filter");
+      expect((await service.search({ sessionId, query, contextHints })).status).not.toContain("turn:local_filter");
+      expect((await service.startTurn({ sessionId, query: "上次我们怎么剪辑的" })).status).not.toContain("turn:local_filter");
+    } finally { db.close(); }
+  });
+
   it("代码自动召回走本地筛选，手动检索不受影响", async () => {
     const { db, service } = createTestService();
     const { sessionId } = service.openSession({

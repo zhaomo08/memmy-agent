@@ -6006,7 +6006,7 @@ function renderRetrievalArgs(args: Record<string, unknown> | undefined): string 
 
 function retrievalHintText(hints: Record<string, unknown> | undefined): string {
   if (!hints) return "";
-  const entries = Object.entries(hints).filter(([key]) => key !== "repositoryId").slice(0, 8);
+  const entries = Object.entries(hints).filter(([key, value]) => key !== "repositoryId" && !(key === "taskKind" && value === "local")).slice(0, 8);
   if (entries.length === 0) return "";
   return entries.map(([key, value]) => `${key}: ${renderRetrievalHintValue(value)}`).join("\n");
 }

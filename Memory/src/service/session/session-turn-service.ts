@@ -927,7 +927,7 @@ export class SessionTurnService {
     const endTopicDecision = explicitEndTopicDecision(request.query);
     const latestEpisode = this.deps.repos.runtime.latestEpisodeForSession(session.id);
     const contextHints = turnStartContextHints(request, session.workspacePath);
-    const localRoute = contextHints.taskKind === "code" || contextHints.taskKind === "followup";
+    const localRoute = ["code", "followup", "local"].includes(String(contextHints.taskKind));
     const routeProposalPromise = localRoute
       ? this.proposeEpisodeRoute(session, request.query, endTopicDecision)
       : this.proposeEpisodeRouteWithLlm(latestEpisode, request.query, endTopicDecision);
